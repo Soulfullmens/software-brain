@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
 
-from .events import Action, ActionKind, ActionResult, ResultStatus
+from .events import INFO_KINDS, Action, ActionKind, ActionResult, ResultStatus
 from .frames import signature, signature_distance
 from .learning import POINTER_KINDS, VERIFY_WAIT, Experience, Skill
 from .policy import PolicyContext, StreamingPolicy
@@ -140,9 +140,8 @@ class TieredPolicy(StreamingPolicy):
         if last.status in (ResultStatus.FAILED, ResultStatus.BLOCKED):
             return f"{last.action.kind.value} {last.status.value}"
         inputs = [r for r in history if r.status == ResultStatus.EXECUTED
-                  and r.action.kind not in (ActionKind.WAIT, ActionKind.ZOOM,
-                                            ActionKind.ANNOTATE, ActionKind.DONE,
-                                            ActionKind.NOTE)]
+                  and r.action.kind != ActionKind.WAIT
+                  and r.action.kind not in INFO_KINDS]
         if len(inputs) >= self.fast_step_budget:
             return f"fast model used {len(inputs)} steps"
         sig = [json.dumps([r.action.kind.value, r.action.model_params or r.action.params],

@@ -1475,3 +1475,119 @@ class TestLiveView:
         typed = view_for_event("action_started", {"kind": "type", "params": {"text": "movies"}})
         assert typed["step"] == 'Type "movies"' and typed["mark"] is None
 
+
+class TestKnowledgeAndAssistant:
+    def _k(self, tmp_path, resume_text="Data Analyst at Acme 2021-2024. Skills: SQL, Python, Excel."):
+        from src.agent.streaming.knowledge import Knowledge
+        k = Knowledge.open(str(tmp_path / "home"))
+        r = tmp_path / "resume.txt"
+        r.write_text(resume_text)
+        assert k.set_resume(str(r))
+        return k, r
+
+    def test_user_is_asked_once_then_it_is_remembered(self, tmp_path):
+        from src.agent.streaming.assistant import Assistant
+        k, _ = self._k(tmp_path)
+        asked = []
+
+        async def ask(q):
+            asked.append(q)
+            return "+91 98765 43210"
+
+        a = Assistant(k, ask_user=ask, dry_run=False)
+        act = Action(ActionKind.ASK_USER, {"question": "What is your phone number?"})
+        first = asyncio.run(a.handle(act))
+        again = asyncio.run(a.handle(Action(ActionKind.ASK_USER,
+                                            {"question": "what is your phone number"})))
+        assert asked == ["What is your phone number?"]          # asked exactly once
+        assert first[2][1] == again[2][1] == "+91 98765 43210"
+        # and it survives a restart
+        from src.agent.streaming.knowledge import Knowledge
+        assert "98765" in Knowledge.open(str(tmp_path / "home")).context("fill the form")
+
+    def test_passwords_are_never_stored_or_shown_to_the_model(self, tmp_path):
+        from src.agent.streaming.assistant import Assistant
+        k, _ = self._k(tmp_path)
+
+        async def ask(q):
+            return "hunter2-SuperSecret"
+
+        a = Assistant(k, ask_user=ask, dry_run=False)
+        ok, detail, qa = asyncio.run(a.handle(Action(ActionKind.ASK_USER,
+                                                     {"question": "What password should I use?"})))
+        assert "hunter2" not in qa[1] and "hunter2" not in str(k.facts)
+        bad = asyncio.run(a.handle(Action(ActionKind.REMEMBER,
+                                          {"key": "indeed password", "value": "x"})))
+        assert bad[0] is False
+
+    def test_research_is_saved_and_reused_without_a_new_ai_call(self, tmp_path):
+        from src.agent.streaming.assistant import Assistant
+        k, _ = self._k(tmp_path)
+        calls = []
+
+        async def advisor(system, prompt, image):
+            calls.append(prompt)
+            return "Open indeed.com, search the role, click Apply now, ..."
+
+        a = Assistant(k, advisor=advisor, dry_run=False)
+        q = {"question": "Steps to apply for a job on Indeed?"}
+        asyncio.run(a.handle(Action(ActionKind.ASK_AI, q)))
+        again = asyncio.run(a.handle(Action(ActionKind.ASK_AI, q)))
+        assert len(calls) == 1 and "learned before" in again[1]
+        assert "resume" not in calls[0].lower() and "Acme" not in calls[0]   # only the question
+        assert "Apply now" in k.context("apply for jobs on indeed")
+
+    def test_resume_copy_never_touches_the_original_and_tracker_dedupes(self, tmp_path):
+        from src.agent.streaming.assistant import Assistant
+        k, original = self._k(tmp_path)
+        opened = []
+        a = Assistant(k, dry_run=False, opener=opened.append)
+        ok, detail, _ = asyncio.run(a.handle(Action(ActionKind.PREPARE_RESUME,
+                                                    {"name": "Acme / Data Analyst"})))
+        assert ok and opened and opened[0] != str(original)
+        assert original.read_text().startswith("Data Analyst at Acme")
+        second = asyncio.run(a.handle(Action(ActionKind.PREPARE_RESUME,
+                                             {"name": "Acme / Data Analyst"})))
+        assert opened[1] != opened[0]                            # new copy, no overwrite
+        log = Action(ActionKind.LOG_APPLICATION, {"company": "Acme", "role": "Data Analyst",
+                                                  "url": "https://jobs.example/1"})
+        asyncio.run(a.handle(log))
+        dup = asyncio.run(a.handle(log))
+        assert "already" in dup[1] and len(k.applications()) == 1
+        assert "ALREADY APPLIED (1" in k.context("apply to more jobs")
+
+    def test_dry_run_changes_no_files(self, tmp_path):
+        from src.agent.streaming.assistant import Assistant
+        k, _ = self._k(tmp_path)
+        opened = []
+        a = Assistant(k, dry_run=True, opener=opened.append)
+        asyncio.run(a.handle(Action(ActionKind.PREPARE_RESUME, {"name": "x"})))
+        asyncio.run(a.handle(Action(ActionKind.LOG_APPLICATION, {"company": "A", "role": "B"})))
+        assert opened == [] and k.applications() == []
+
+    def test_resume_goes_into_prompt_only_for_job_tasks(self, tmp_path):
+        k, _ = self._k(tmp_path)
+        assert "USER'S RESUME" in k.context("apply for data analyst jobs")
+        assert "USER'S RESUME" not in k.context("play a horror movie")
+
+    def test_answers_and_knowledge_reach_the_model(self, tmp_path):
+        from src.agent.streaming.assistant import Assistant
+        k, _ = self._k(tmp_path)
+        prompts = []
+        replies = ['{"actions": [{"kind": "ask_ai", "params": {"question": "How to apply on Indeed?"}}]}',
+                   '{"actions": [{"kind": "done", "params": {"summary": "ok"}}]}']
+
+        async def complete(system, prompt, image):
+            prompts.append(prompt)
+            return replies.pop(0)
+
+        async def advisor(system, prompt, image):
+            return "Click Apply now."
+
+        loop = make_loop(ModelStreamingPolicy(complete=complete),
+                         assistant=Assistant(k, advisor=advisor, dry_run=False),
+                         differ=FrameDiffer(keyframe_every=0.05))
+        asyncio.run(loop.run("apply for data analyst jobs on indeed"))
+        assert "USER'S RESUME" in prompts[0]
+        assert "ANSWERS YOU GOT" in prompts[1] and "Click Apply now." in prompts[1]
+

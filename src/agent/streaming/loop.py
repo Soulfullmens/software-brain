@@ -22,6 +22,7 @@ import time
 from collections import deque
 from typing import Any, AsyncIterable, Callable, Deque, Dict, List, Optional, Set, Union
 
+from .assistant import ASSIST_KINDS
 from .events import (Action, ActionKind, ActionResult, Frame, INPUT_KINDS,
                      InstructionChunk, LoopEvent, LoopEventType, ResultStatus)
 from .executor import ActionExecutor, DryRunExecutor
@@ -50,7 +51,8 @@ class StreamingAgentLoop:
                  keep_events: int = 1000,
                  persistent: bool = False,
                  settle_timeout: float = 0.4,
-                 preview_delay: float = 0.0):
+                 preview_delay: float = 0.0,
+                 assistant: Any = None):
         self.source = source
         self.policy = policy
         self.executor = executor or DryRunExecutor()
@@ -76,6 +78,8 @@ class StreamingAgentLoop:
         # Pause this long before a click/drag after announcing it, so an on-screen
         # marker can show the user where the agent is about to click.
         self.preview_delay = preview_delay
+        # assistant.Assistant: ask_user / ask_ai / remember / files / tracker.
+        self.assistant = assistant
         # Give up on a task after this many model errors in a row, instead of
         # retrying forever (e.g. the network is down).
         self.max_policy_errors = 3
@@ -227,6 +231,7 @@ class StreamingAgentLoop:
                 self.instruction, self.instruction_final = "", False
                 self._turn_start = len(self.history)
                 self._turn_done = False
+                self.memo.pop("answers", None)
                 try:
                     await self.policy.reset()
                 except Exception:
@@ -277,6 +282,11 @@ class StreamingAgentLoop:
                 continue    # let queued actions run first; their results wake us again
             await self._settle()
             await self._note_window()
+            if self.assistant is not None:
+                try:
+                    self.memo["knowledge"] = self.assistant.context(self.instruction)
+                except Exception:
+                    self.memo.pop("knowledge", None)
             reasons, self._wake_reasons = ",".join(sorted(self._wake_reasons)), set()
             ctx = PolicyContext(instruction=self.instruction,
                                 instruction_final=self.instruction_final,
@@ -381,6 +391,19 @@ class StreamingAgentLoop:
         if action.kind == ActionKind.NOTE:
             # Saved/shown by the UI from this event; nothing is clicked.
             return result(ResultStatus.EXECUTED, "noted", {"text": str(action.params.get("text", ""))})
+        if action.kind in ASSIST_KINDS:
+            if self.assistant is None:
+                return result(ResultStatus.FAILED, f"{action.kind.value} is not available here")
+            try:
+                ok, detail, qa = await self.assistant.handle(action)
+            except Exception as e:
+                return result(ResultStatus.FAILED, repr(e))
+            if qa:
+                answers = self.memo.setdefault("answers", [])
+                answers.append({"q": qa[0], "a": qa[1]})
+                del answers[:-6]
+            return result(ResultStatus.EXECUTED if ok else ResultStatus.FAILED, detail,
+                          {"question": qa[0], "answer": qa[1]} if qa else None)
         if action.kind == ActionKind.ESCALATE:
             return result(ResultStatus.EXECUTED, str(action.params.get("reason", "")))
 

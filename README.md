@@ -142,6 +142,20 @@ only; real desktops and other models will vary.
   or payments).
 - Screenshots go to whichever model you choose; use `ollama:` to keep them on your PC.
 
+**Learns once, never asks twice; researches before guessing** (`knowledge.py`, `assistant.py`):
+- `--resume PATH` (.docx/.pdf/.txt; `pip install -e ".[live-jobs]"`) is read once and used for
+  forms and tailoring. Anything else about you it needs, it asks once (`ask_user`) and
+  remembers in `~/.software-brain/knowledge.json`. Passwords and codes are never stored.
+- How-to questions go to a text-only advisor (`ask_ai`, `--advisor SPEC`, default the strong
+  model), much cheaper than learning by screenshots. Answers are saved as lessons and reused
+  with no new AI call; the agent can `remember` lessons of its own. Only the question is
+  sent to the advisor, never your resume or personal facts.
+- Jobs: `prepare_resume` copies your resume per job and opens it in Word (the original is
+  never changed). The agent rewords with Find and Replace, adding nothing you don't have.
+  `log_application` keeps `~/.software-brain/applications.csv`, and it never applies twice.
+  It may sign up on portals you asked for, using the browser's suggested password (never one
+  it makes up); CAPTCHAs go to you. The final Submit still needs your `y`.
+
 **See what it is doing:** with a real screen, a small panel in the bottom-right corner
 shows the task, the step it is doing right now and why, and anything waiting for your
 yes; a red ring marks the point it is about to click, a moment before it clicks.

@@ -60,6 +60,16 @@ def describe(kind: str, params: Dict[str, Any]) -> str:
         return f"Note: {_short(p.get('text', ''), 60)}"
     if kind == "escalate":
         return "Hand over to the stronger model"
+    if kind == "ask_user":
+        return f"Asking you: {_short(p.get('question', ''), 60)}"
+    if kind == "ask_ai":
+        return f"Researching: {_short(p.get('question', ''), 60)}"
+    if kind == "remember":
+        return f"Learning: {_short(p.get('key', ''), 60)}"
+    if kind == "prepare_resume":
+        return f"Copying your resume for {_short(p.get('name', ''), 50)}"
+    if kind == "log_application":
+        return f"Logging application: {p.get('company', '')} - {p.get('role', '')}"
     return kind
 
 
