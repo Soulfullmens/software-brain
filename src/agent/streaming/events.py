@@ -52,6 +52,9 @@ class InstructionChunk:
     text: str
     final: bool = False
     ts: float = field(default_factory=time.time)
+    # True when ``text`` is the whole utterance so far (speech-to-text revises
+    # its guess as you talk), not a piece to append.
+    replace: bool = False
 
 
 class ActionKind(str, Enum):
@@ -86,6 +89,9 @@ class Action:
     # Seq of the frame the policy was looking at when it chose this action.
     based_on_frame: int = -1
     created_ts: float = field(default_factory=time.time)
+    # Params as the model wrote them (screenshot coordinates), before scaling
+    # to the real screen. Shown back to the model in its action history.
+    model_params: Optional[Dict[str, Any]] = None
 
 
 class ResultStatus(str, Enum):

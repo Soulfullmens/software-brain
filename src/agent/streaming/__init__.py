@@ -20,8 +20,12 @@ from .loop import StreamingAgentLoop
 from .policy import (ModelStreamingPolicy, PolicyContext, Rule, ScriptedPolicy,
                      StreamingPolicy, anthropic_vision_complete, parse_actions,
                      router_complete)
-from .models import (anthropic_complete, command_complete, is_vision, make_complete,
-                     openai_compatible_complete)
+from .instant import InstantCommands, InstantPolicy
+from .models import (ClaudeCodeSession, ModelHandle, anthropic_complete, anthropic_stream,
+                     command_complete, image_mime, is_vision, make_complete, make_model,
+                     openai_compatible_complete, openai_compatible_stream)
+from .policy import SYSTEM_PROMPT, IncrementalActionParser
+from .voice import FasterWhisperTranscriber, Transcriber, VoiceListener
 from .safety import GateDecision, HumanOverrideMonitor, SafetyGate, deny_all
 
 __all__ = [
@@ -32,5 +36,7 @@ __all__ = [
     "StreamingPolicy", "anthropic_vision_complete", "parse_actions", "router_complete",
     "GateDecision", "HumanOverrideMonitor", "SafetyGate", "deny_all",
     "anthropic_complete", "command_complete", "is_vision", "make_complete",
-    "openai_compatible_complete",
+    "openai_compatible_complete", "InstantCommands", "InstantPolicy", "ClaudeCodeSession",
+    "ModelHandle", "anthropic_stream", "image_mime", "make_model", "openai_compatible_stream",
+    "IncrementalActionParser", "SYSTEM_PROMPT", "FasterWhisperTranscriber", "Transcriber", "VoiceListener",
 ]

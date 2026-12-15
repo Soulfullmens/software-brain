@@ -36,61 +36,68 @@ See [`VERIFIED_STATUS.md`](VERIFIED_STATUS.md) for the full table.
 
 Lets an AI model operate the computer through mouse and keyboard: open apps,
 click, type, drag, use shortcuts, follow multi-step tasks. Start a session and
-keep giving commands. It's built as a continuous perceive → decide → act loop,
-the pattern described for real-time computer-use agents, on top of this repo's
-`SecurityKernel` and `DesktopToolV2`.
+keep giving commands, typed or spoken. It's built as a continuous
+watch / listen / think / act loop, the pattern described for real-time
+computer-use agents, on top of this repo's `SecurityKernel` and `DesktopToolV2`.
 
 ```
- perceive (N fps) ──► tile diff ──► latest changed frame ─┐
- listen (commands, typed or speech-to-text) ──────────────┼──► decide (any model) ──► action queue
-                                                          │                                 │
-            results / screen changes wake the model ◄─────┴──── act ◄── safety gate ◄──────┘
+ watch  (screen, N fps) ─► change detection ─► newest frame ─────────┐
+ listen (typing, or voice → streaming speech-to-text, revised live) ─┼─► think (any model, streamed reply)
+                                                                     │        │ each action runs as soon as
+          results + post-action screenshot wake the model ◄──────────┴─ act ◄─┘ it's written, behind the safety gate
 ```
 
-**Bring any model** with `--model provider:model`:
+**Use your Claude subscription as the brain:** `--model claude-code:haiku` drives
+the `claude` CLI you're already logged into. Claude sees each screenshot; its own
+tools are switched off so only this loop (and its safety gate) touches the PC.
 
-| Spec | What it uses | Needs |
-|------|--------------|-------|
-| `anthropic:<model>` | Claude, sees the screen | `ANTHROPIC_API_KEY` |
-| `openai:<model>` | GPT, sees the screen | `OPENAI_API_KEY` |
-| `gemini:<model>` | Gemini, sees the screen | `GEMINI_API_KEY` |
-| `ollama:<model>` | local vision model (e.g. qwen2.5vl, llava) | Ollama running |
-| `compat:<model>` | any OpenAI-compatible server (OpenRouter, Groq, vLLM, LM Studio) | `OPENAI_BASE_URL` |
-| `cmd:<command>` | any CLI that reads stdin, e.g. `cmd:claude -p` for Claude Code | text only: it can't see pixels, so clicking is unreliable |
-
-In code, a model is just an async function `complete(system, text, png) -> str`,
-so anything else can be plugged in through `ModelStreamingPolicy(complete)`.
+| Spec | Brain | Needs |
+|------|-------|-------|
+| `claude-code[:haiku\|sonnet\|opus]` | your Claude Code subscription | `claude` installed and logged in |
+| `anthropic:<model>` | Claude API | `ANTHROPIC_API_KEY` |
+| `openai:<model>` | GPT | `OPENAI_API_KEY` |
+| `gemini:<model>` | Gemini | `GEMINI_API_KEY` |
+| `ollama:<model>` | local vision model (qwen2.5vl, llava…) | Ollama running |
+| `compat:<model>` | OpenRouter, Groq, vLLM, LM Studio… | `OPENAI_BASE_URL` |
+| `cmd:<command>` | any CLI on stdin | text only, slow |
 
 ```bash
-pip install -e ".[live]"                                         # mss, pillow, pyautogui
-python live_agent.py --demo                                      # offline, no model, dry run
-python live_agent.py --model anthropic:claude-sonnet-5-5         # real screen, dry run
-python live_agent.py --model openai:gpt-5 --execute              # actually drives the PC
-python live_agent.py --model ollama:qwen2.5vl --execute --once "open notepad and write a haiku"
+pip install -e ".[live]"            # screen capture + mouse/keyboard
+pip install -e ".[live-voice]"      # optional: talk to it (faster-whisper + mic)
+python live_agent.py --model claude-code:haiku                     # watch it plan (dry run)
+python live_agent.py --model claude-code:haiku --execute --voice   # let it drive, by voice
 ```
 
-**How it behaves**
-- Capture, listening, model calls and execution run concurrently, so the screen
-  keeps being watched while an action runs. Unchanged frames never reach the model,
-  and only one model call is in flight at a time.
-- It can start on a partial instruction. A new command replaces the task in progress.
-- Screenshots are downscaled for the model and its click coordinates are scaled
-  back to the real screen (HiDPI safe).
-- Actions: click / double-click / right-click, drag, move, type, key combos
-  (`ctrl+s`, `alt+tab`), scroll, launch app, wait, on-screen annotation, done.
+**What makes it fast**
+- **Overlap instead of turn-taking.** The screen is captured continuously; the model's
+  reply is parsed while it streams and each action executes the moment it is complete.
+- **Warm Claude Code processes.** No CLI startup per decision. When the actions are in,
+  the agent stops waiting; that process finishes its ~1–2 s wrap-up in the background
+  while the next decision goes to a second warm process.
+- **Instant commands.** "open notepad", "type …", "press ctrl+s", "undo", "scroll down"
+  run in under 1 ms with no model call.
+- **Lean inputs.** JPEG screenshots, changed regions listed, one model call at a time,
+  history shown in the model's own screenshot coordinates.
 
-**Safety on every input action**
-- Moving the mouse yourself pauses the agent and drops what it had queued; your next
-  command hands control back. pyautogui's corner failsafe is a hard stop.
-- Send / pay / delete / submit-style steps wait for your `y` (default is no).
-- `SecurityKernel` checks each action: injection scan of typed text, rate limits,
-  authority levels (LOCKED blocks all input). App launch is limited to
-  `DesktopToolV2`'s whitelist.
-- Dry run is the default; `--execute` is needed to touch the machine.
+Measured with the real `claude` CLI (Haiku), dry run, on a rendered 1920×1080 test
+desktop, task "click the red Text Color button, then type ' in color' at the end":
+**first click 0.8–1.0 s after the command, whole task 4.1–4.7 s, ~1–1.4 s per model
+decision**, with no repeated actions. Two runs only; real desktops and other models will vary.
 
-Verified by `tests/test_streaming_agent.py` (28 tests, synthetic frames and mocked
-model APIs, no display). Not yet verified: a real screen, real input events, and how
-well each model actually completes tasks.
+**Safety on every input action:** moving the mouse yourself pauses it (saying "stop" too);
+send / pay / delete-style steps wait for your `y` (default no); `SecurityKernel` checks
+everything (injection scan of typed text, rate limits, authority levels); dry run unless
+`--execute`; pyautogui's corner failsafe is a hard stop.
+
+**How this differs from Skydive:** Skydive's model takes live video and audio tokens
+directly and runs on inference infrastructure built for it. Public Claude/GPT vision APIs
+take screenshots and text, so here each decision is still one model request (about a
+second), and voice goes through speech-to-text first. The loop hides as much of that
+waiting as it can, but it is not the same thing.
+
+Tests: `tests/test_streaming_agent.py` (44 tests: synthetic screens, mocked model APIs,
+a fake `claude` CLI that speaks the real streaming protocol). Not yet tested: a real
+desktop with `--execute`, a real microphone, and models other than Claude Haiku.
 
 ---
 

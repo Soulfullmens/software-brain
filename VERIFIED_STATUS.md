@@ -58,7 +58,14 @@ A file existing is not proof of a feature working. Tests are proof.
 | Any CLI (e.g. Claude Code `claude -p`) can act as the model | VERIFIED | `test_command_adapter_runs_any_cli` (stand-in script, not the real CLI) |
 | Model click coordinates are scaled from the screenshot to the real screen | VERIFIED | `test_model_coordinates_scaled_to_real_screen` |
 | Always-on session: commands one after another; a new one replaces the running task | VERIFIED | `test_persistent_session_takes_one_command_after_another`, `test_new_command_replaces_unfinished_task` |
-| Real model APIs answer and complete tasks | UNVERIFIED | Needs API keys; only mocked responses are tested |
+| Claude Code subscription as the brain (`claude-code:`), sees screenshots | VERIFIED (manual) | Real `claude` CLI + Haiku located a button on a rendered 1920x1080 desktop and completed a 2-step task, dry run; automated via fake CLI in `TestClaudeCodeSession` |
+| Actions execute while the model is still writing its reply | VERIFIED | `test_first_action_runs_while_model_still_writing`, `test_parser_emits_actions_mid_stream` |
+| Claude Code wrap-up time does not block the next decision | VERIFIED | `test_wrap_up_tail_does_not_block_next_decision` |
+| Simple commands run with no model call | VERIFIED | `TestInstantCommands` |
+| Next decision sees a screenshot taken after the last action | VERIFIED | `test_policy_sees_screen_captured_after_its_action` |
+| Voice: partial transcripts while talking, final on silence, "stop" pauses | VERIFIED | `TestVoice` (fake transcriber, synthetic audio) |
+| Real microphone + faster-whisper | UNVERIFIED | Needs audio hardware |
+| API models (anthropic/openai/gemini/ollama) complete real tasks | UNVERIFIED | Request format tested against mocks only; no keys here |
 | Real screen capture (`mss`/`pyautogui`) and real input via `DesktopToolV2` | UNVERIFIED | Needs a display; CI is headless |
 | A vision model plans good actions from live frames | UNVERIFIED | Needs an API key and a benchmark; only a fake model is tested |
 | Sensitive-action detection catches every risky step | UNVERIFIED | Keyword heuristics plus the policy's own `sensitive` flag; not exhaustive |

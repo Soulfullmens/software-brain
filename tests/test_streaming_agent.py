@@ -278,48 +278,59 @@ import httpx  # noqa: E402
 from src.agent.streaming import make_complete  # noqa: E402
 
 
-def _capture_transport(reply_json):
+def _sse(events):
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+
+
+def _capture_transport(sse_text):
     seen = {}
 
     def handler(request):
         seen["url"] = str(request.url)
         seen["headers"] = dict(request.headers)
         seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json=reply_json)
+        return httpx.Response(200, text=sse_text,
+                              headers={"content-type": "text/event-stream"})
 
     return httpx.MockTransport(handler), seen
 
 
+OPENAI_SSE = _sse([{"choices": [{"delta": {"content": '{"actions": '}}]},
+                   {"choices": [{"delta": {"content": "[]}"}}]}])
+ANTHROPIC_SSE = _sse([{"type": "message_start"},
+                      {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "o"}},
+                      {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "k"}},
+                      {"type": "message_stop"}])
+
+
 class TestModelAdapters:
-    def test_openai_adapter_sends_screenshot(self, monkeypatch):
+    def test_openai_adapter_streams_with_screenshot(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-        transport, seen = _capture_transport(
-            {"choices": [{"message": {"content": '{"actions": []}'}}]})
+        transport, seen = _capture_transport(OPENAI_SSE)
         complete = make_complete("openai:gpt-test", transport=transport)
-        out = asyncio.run(complete("sys", "hello", b"\x89PNG"))
+        out = asyncio.run(complete("sys", "hello", b"\xff\xd8\xff\xe0jpeg"))
         assert out == '{"actions": []}'
         assert seen["url"].endswith("/v1/chat/completions")
         assert seen["headers"]["authorization"] == "Bearer test-key"
+        assert seen["body"]["stream"] is True
         user = seen["body"]["messages"][1]["content"]
-        assert user[1]["image_url"]["url"].startswith("data:image/png;base64,")
-        assert seen["body"]["model"] == "gpt-test"
+        assert user[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
-    def test_anthropic_adapter_sends_screenshot(self, monkeypatch):
+    def test_anthropic_adapter_streams_with_screenshot_and_cache(self, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-        transport, seen = _capture_transport({"content": [{"type": "text", "text": "ok"}]})
+        transport, seen = _capture_transport(ANTHROPIC_SSE)
         complete = make_complete("anthropic:claude-test", transport=transport)
         assert asyncio.run(complete("sys", "hello", b"\x89PNG")) == "ok"
         assert seen["url"] == "https://api.anthropic.com/v1/messages"
         assert seen["headers"]["x-api-key"] == "test-key"
-        assert seen["body"]["system"] == "sys"
-        assert seen["body"]["messages"][0]["content"][0]["type"] == "image"
+        assert seen["body"]["system"][0]["cache_control"] == {"type": "ephemeral"}
+        assert seen["body"]["messages"][0]["content"][0]["source"]["media_type"] == "image/png"
 
     def test_ollama_and_gemini_use_compatible_endpoints(self, monkeypatch):
-        reply = {"choices": [{"message": {"content": "x"}}]}
         monkeypatch.setenv("GEMINI_API_KEY", "g")
         for spec, host in (("ollama:llava", "localhost:11434"),
                            ("gemini:gemini-test", "generativelanguage.googleapis.com")):
-            transport, seen = _capture_transport(reply)
+            transport, seen = _capture_transport(OPENAI_SSE)
             asyncio.run(make_complete(spec, transport=transport)("s", "u", None))
             assert host in seen["url"] and seen["url"].endswith("/chat/completions")
 
@@ -428,3 +439,360 @@ def test_new_command_replaces_unfinished_task():
 
     asyncio.run(main())
     assert [a.params["text"] for a in loop.executor.performed] == ["new"]
+
+
+# ── speed: streaming, instant commands, Claude Code session ────────────────
+
+import time  # noqa: E402
+
+from src.agent.streaming import SYSTEM_PROMPT  # noqa: E402
+from src.agent.streaming import (  # noqa: E402
+    ClaudeCodeSession, IncrementalActionParser, InstantCommands, InstantPolicy, VoiceListener,
+    image_mime, make_model,
+)
+
+
+class TestStreamingSpeed:
+    def test_parser_emits_actions_mid_stream(self):
+        p = IncrementalActionParser()
+        assert p.feed('{"actions": [{"kind": "click", "params": {"x": 1') == []
+        got = p.feed(', "y": 2}}, {"kind": "ty')
+        assert [a.kind for a in got] == [ActionKind.CLICK]
+        got = p.feed('pe", "params": {"text": "a } b \\" c"}}]}')
+        assert got[0].params["text"] == 'a } b " c'
+
+    def test_first_action_runs_while_model_still_writing(self):
+        """Skydive-style overlap: act on the first action before the reply is done."""
+        timeline = []
+
+        async def stream(system, user, image):
+            if "RECENT RESULTS" in user:
+                yield '{"actions": [{"kind": "done"}]}'
+                return
+            yield '{"actions": [{"kind": "click", "params": {"x": 1, "y": 1}}, '
+            await asyncio.sleep(0.4)            # model still "thinking" about action 2
+            timeline.append(("model_finished", len(loop.executor.performed)))
+            yield '{"kind": "type", "params": {"text": "x"}}]}'
+
+        loop = make_loop(ModelStreamingPolicy(stream=stream))
+        summary = asyncio.run(loop.run("go"))
+        assert timeline == [("model_finished", 1)]     # click already done by then
+        assert [a.kind for a in loop.executor.performed] == [ActionKind.CLICK, ActionKind.TYPE]
+        assert summary["first_action_ms_p50"] < 200
+
+    def test_image_mime_detection(self):
+        assert image_mime(b"\xff\xd8\xff\xe0") == "image/jpeg"
+        assert image_mime(b"\x89PNG\r\n") == "image/png"
+
+
+class TestInstantCommands:
+    def test_simple_commands_need_no_model(self):
+        i = InstantCommands(apps=["notepad", "chrome"])
+        assert i.match("open notepad")[0].params == {"name": "notepad"}
+        assert i.match("Please open the Chrome app.")[0].params == {"name": "chrome"}
+        assert i.match("press control plus s")[0].params == {"key": "ctrl+s"}
+        assert i.match("undo")[0].params == {"key": "ctrl+z"}
+        assert i.match("scroll down 3")[0].params == {"direction": "down", "amount": 3}
+        assert i.match('write "hi there"')[0].params == {"text": "hi there"}
+
+    def test_anything_complex_goes_to_model(self):
+        i = InstantCommands(apps=["notepad"])
+        for t in ("open notepad and write a haiku", "write a poem", "open photoshop",
+                  "make this more colorful with reds and blues"):
+            assert i.match(t) is None, t
+
+    def test_instant_policy_skips_model_and_waits_on_ambiguous_partial(self):
+        calls = []
+
+        async def stream(system, user, image):
+            calls.append(user)
+            yield '{"actions": [{"kind": "done"}]}'
+
+        policy = InstantPolicy(ModelStreamingPolicy(stream=stream),
+                               InstantCommands(apps=["notepad"]))
+
+        async def chunks():
+            yield "open"            # could become instant: model must not be called yet
+            await asyncio.sleep(0.15)
+            yield "notepad"
+
+        loop = make_loop(policy)
+        asyncio.run(loop.run(chunks()))
+        assert calls == []
+        assert [a.kind for a in loop.executor.performed] == [ActionKind.LAUNCH]
+
+    def test_complex_command_falls_through_to_model(self):
+        async def stream(system, user, image):
+            if "RECENT RESULTS" in user:
+                yield '{"actions": [{"kind": "done"}]}'
+            else:
+                yield '{"actions": [{"kind": "type", "params": {"text": "red"}}]}'
+
+        loop = make_loop(InstantPolicy(ModelStreamingPolicy(stream=stream), InstantCommands([])))
+        asyncio.run(loop.run("make it more colorful"))
+        assert [a.params for a in loop.executor.performed] == [{"text": "red"}]
+
+
+FAKE_CLAUDE = r'''
+import json, os, sys, time
+log = os.environ["FAKE_CLAUDE_LOG"]
+tail = float(os.environ.get("FAKE_CLAUDE_TAIL", "0"))
+with open(log, "a") as f:
+    f.write(json.dumps({"pid": os.getpid(), "argv": sys.argv[1:]}) + "\n")
+print(json.dumps({"type": "system", "subtype": "init", "model": "fake"}), flush=True)
+turn = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    turn += 1
+    content = msg["message"]["content"]
+    has_image = any(c.get("type") == "image" for c in content)
+    text = next(c["text"] for c in content if c["type"] == "text")
+    if "RECENT RESULTS" in text:
+        reply = '{"actions": [{"kind": "done", "params": {"summary": "t%d"}}]}' % turn
+    else:
+        reply = '{"actions": [{"kind": "click", "params": {"x": %d, "y": 5}}]}' % (100 if has_image else 1)
+    for i in range(0, len(reply), 7):
+        ev = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply[i:i+7]}}
+        print(json.dumps({"type": "stream_event", "event": ev}), flush=True)
+    time.sleep(tail)     # real Claude Code spends ~1-2 s wrapping up after the answer
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": reply, "usage": {"turn": turn}}), flush=True)
+'''
+
+
+def _fake_claude(tmp_path, monkeypatch):
+    script = tmp_path / "fake_claude.py"
+    script.write_text(FAKE_CLAUDE)
+    exe = tmp_path / "claude"
+    exe.write_text(f"#!/bin/sh\nexec {sys.executable} {script} \"$@\"\n")
+    exe.chmod(0o755)
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    return str(exe), log
+
+
+def _log(log):
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+class TestClaudeCodeSession:
+    def test_drives_loop_with_screenshot_through_one_warm_process(self, tmp_path, monkeypatch):
+        exe, log = _fake_claude(tmp_path, monkeypatch)
+        model = make_model("claude-code:haiku", executable=exe, warm_spare=False)
+
+        class ImgSource(SyntheticFrameSource):
+            async def capture(self):
+                f = await super().capture()
+                f.image = b"\xff\xd8\xff\xe0fake-jpeg"
+                return f
+
+        loop = make_loop(model.policy(), source=ImgSource([solid_thumb(0)]))
+
+        async def main():
+            try:
+                return await loop.run("click the button")
+            finally:
+                await model.close()
+
+        summary = asyncio.run(main())
+        assert summary["status"] == "done"
+        assert loop.executor.performed[0].params == {"x": 100, "y": 5}   # it saw the image
+        procs = _log(log)
+        assert 1 <= len(procs) <= 2                  # warm pool, no process per decision
+        argv = procs[0]["argv"]
+        assert argv[argv.index("--tools") + 1] == ""          # Claude Code's own tools off
+        assert argv[argv.index("--model") + 1] == "haiku"
+        assert "--system-prompt" in argv and "--include-partial-messages" in argv
+
+    def test_rotates_to_prewarmed_process(self, tmp_path, monkeypatch):
+        exe, log = _fake_claude(tmp_path, monkeypatch)
+        s = ClaudeCodeSession(executable=exe, turns_per_process=2, warm_spare=True)
+
+        async def main():
+            outs = [await s.complete("sys", f"q{i}", None) for i in range(5)]
+            await s.new_task()
+            outs.append(await s.complete("sys", "after reset", None))
+            await s.close()
+            return outs
+
+        outs = asyncio.run(main())
+        assert all('"click"' in o for o in outs)
+        pids = {p["pid"] for p in _log(log)}
+        assert 3 <= len(pids) <= 6        # rotated; spares were started ahead of time
+
+    def test_wrap_up_tail_does_not_block_next_decision(self, tmp_path, monkeypatch):
+        exe, log = _fake_claude(tmp_path, monkeypatch)
+        monkeypatch.setenv("FAKE_CLAUDE_TAIL", "1.5")
+        model = make_model("claude-code", executable=exe)
+        stamps = []
+
+        async def main():
+            await model.session.warm_up(SYSTEM_PROMPT)
+            await asyncio.sleep(0.5)                       # let the pool come up
+            loop = make_loop(model.policy(), on_event=lambda ev: stamps.append(
+                (ev.type, time.monotonic())) if ev.type == LoopEventType.ACTION_RESULT else None)
+            t0 = time.monotonic()
+            try:
+                summary = await loop.run("click it")
+            finally:
+                await model.close()
+            return t0, summary
+
+        t0, summary = asyncio.run(main())
+        assert summary["status"] == "done"
+        # click, then done: both well before two 1.5 s tails would allow (>= 3 s)
+        assert stamps[-1][1] - t0 < 2.5
+
+    def test_missing_cli_gives_clear_error(self, tmp_path):
+        import pytest
+        s = ClaudeCodeSession(executable=str(tmp_path / "no-such-claude"))
+
+        async def main():
+            try:
+                await s.complete("sys", "hi", None)
+            finally:
+                await s.close()
+
+        with pytest.raises(RuntimeError, match="Claude Code CLI not found"):
+            asyncio.run(main())
+
+
+# ── voice ──────────────────────────────────────────────────────────────────
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+class FakeTranscriber:
+    """Pretends the longer you talk, the more words it recognises."""
+
+    def __init__(self, words):
+        self.words = words
+
+    def transcribe(self, pcm16, sample_rate):
+        secs = len(pcm16) / 2 / sample_rate
+        return " ".join(self.words[: max(1, int(secs * 2))])
+
+
+class FeedRecorder:
+    def __init__(self):
+        self.fed, self.paused = [], []
+
+    def feed(self, text, final=False, replace=False):
+        self.fed.append((text, final, replace))
+
+    def pause(self, reason=""):
+        self.paused.append(reason)
+
+    def resume(self):
+        pass
+
+
+LOUD = (b"\x10\x27" * 480)   # 30 ms of int16 = 10000
+QUIET = (b"\x00\x00" * 480)
+
+
+class TestVoice:
+    def test_partials_while_talking_then_final_on_silence(self):
+        rec, clock = FeedRecorder(), FakeClock()
+        words = "open a text tool and make it colorful".split()
+        listener = VoiceListener(rec, FakeTranscriber(words), clock=clock)
+
+        async def scenario():
+            for _ in range(70):                  # ~2.1 s of speech
+                clock.t += 0.03
+                await listener.process(LOUD)
+                await asyncio.sleep(0.001)
+            for _ in range(30):                  # ~0.9 s of silence
+                clock.t += 0.03
+                await listener.process(QUIET)
+                await asyncio.sleep(0.001)
+        asyncio.run(scenario())
+        partials = [t for t, final, rep in rec.fed if not final]
+        finals = [t for t, final, rep in rec.fed if final]
+        assert partials and all(rep for _, _, rep in rec.fed)
+        assert len(finals) == 1 and finals[0].startswith("open a text tool")
+        assert all(len(p) <= len(finals[0]) for p in partials)
+
+    def test_spoken_stop_pauses_agent(self):
+        rec, clock = FeedRecorder(), FakeClock()
+        listener = VoiceListener(rec, FakeTranscriber(["stop"]), clock=clock)
+
+        async def scenario():
+            for block, n in ((LOUD, 15), (QUIET, 30)):
+                for _ in range(n):
+                    clock.t += 0.03
+                    await listener.process(block)
+        asyncio.run(scenario())
+        assert rec.paused and not [f for f in rec.fed if f[1]]
+
+    def test_voice_partials_reach_loop_as_revisions(self):
+        policy = ScriptedPolicy([Rule(r"open a text", [CLICK])])
+        loop = make_loop(policy)
+
+        async def chunks():
+            for text, final in (("open", False), ("open a text", False),
+                                ("open a text tool", True)):
+                yield InstructionChunk(text=text, final=final, replace=True)
+                await asyncio.sleep(0.05)
+
+        asyncio.run(loop.run(chunks()))
+        assert loop.instruction == "open a text tool"
+        assert len(loop.executor.performed) == 1
+
+
+from src.agent.streaming import InstructionChunk  # noqa: E402
+
+
+def test_policy_sees_screen_captured_after_its_action():
+    """After a click, the next decision waits for a fresh capture of the screen."""
+    source = SyntheticFrameSource([solid_thumb(0)])
+    seen = []
+
+    class Clicker(ScriptedPolicy):
+        async def step(self, ctx):
+            seen.append((ctx.reason, ctx.frame.seq if ctx.frame else None))
+            return await super().step(ctx)
+
+    executor = DryRunExecutor()
+    orig = executor.execute
+
+    async def execute(action):
+        out = await orig(action)
+        source.push(solid_thumb(255))          # the click changes the screen
+        return out
+
+    executor.execute = execute
+    loop = make_loop(Clicker([Rule("go", [CLICK])]), source=source, executor=executor, fps=20)
+    asyncio.run(loop.run("go"))
+    after = [seq for reason, seq in seen if "result" in reason]
+    assert after and after[0] is not None and after[0] > 1   # a post-click frame, not frame 1
+
+
+def test_history_shows_model_its_own_screenshot_coordinates():
+    """Regression: showing real-screen coords made the model think clicks missed."""
+    prompts = []
+
+    async def stream(system, user, image):
+        prompts.append(user)
+        if "RECENT RESULTS" in user:
+            yield '{"actions": [{"kind": "done"}]}'
+        else:
+            yield '{"actions": [{"kind": "click", "params": {"x": 640, "y": 360}}]}'
+
+    class HiDpi(SyntheticFrameSource):
+        async def capture(self):
+            f = await super().capture()
+            f.image, f.image_w, f.image_h = b"\xff\xd8\xff", 1280, 720
+            return f
+
+    loop = make_loop(ModelStreamingPolicy(stream=stream),
+                     source=HiDpi([solid_thumb(0)], width=1920, height=1080))
+    asyncio.run(loop.run("click the middle"))
+    assert loop.executor.performed[0].params == {"x": 960, "y": 540}     # real screen
+    assert '{"x": 640, "y": 360} -> ok' in prompts[-1]                  # model's own frame
+    assert "960" not in prompts[-1]

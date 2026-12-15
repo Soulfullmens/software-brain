@@ -60,6 +60,8 @@ class DesktopExecutor(ActionExecutor):
         self.tool = tool
 
     async def execute(self, action: Action) -> Any:
+        if action.kind == ActionKind.TYPE and not str(action.params.get("text", "")).isascii():
+            return await asyncio.to_thread(self._paste, str(action.params.get("text", "")))
         if action.kind in (ActionKind.DOUBLE_CLICK, ActionKind.DRAG):
             return await asyncio.to_thread(self._pointer, action)
         cmd = self.COMMANDS.get(action.kind)
@@ -70,6 +72,28 @@ class DesktopExecutor(ActionExecutor):
         if isinstance(result, dict) and result.get("error"):
             raise RuntimeError(result["error"])
         return result
+
+    @staticmethod
+    def _paste(text: str) -> Any:
+        """pyautogui can only type ASCII; paste anything else via the clipboard."""
+        try:
+            import pyperclip  # type: ignore
+        except ImportError as e:
+            raise RuntimeError("typing non-ASCII text needs: pip install pyperclip") from e
+        import pyautogui  # type: ignore
+        old = None
+        try:
+            old = pyperclip.paste()
+        except Exception:
+            pass
+        pyperclip.copy(text)
+        pyautogui.hotkey("ctrl", "v")
+        if old is not None:
+            try:
+                pyperclip.copy(old)
+            except Exception:
+                pass
+        return {"success": True, "pasted": len(text)}
 
     @staticmethod
     def _pointer(action: Action) -> Any:

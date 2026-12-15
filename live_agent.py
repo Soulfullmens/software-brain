@@ -1,18 +1,20 @@
 """
 live_agent.py — let any AI model operate your computer.
 
-Start a session, then type what you want done, one command after another.
-Dry run by default: actions are printed, nothing touches your mouse/keyboard.
+Start a session, then type (or say) what you want done, one command after
+another. Dry run by default: actions are printed, nothing touches your PC.
 
-    python live_agent.py --model anthropic:claude-sonnet-5-5            # dry run
-    python live_agent.py --model openai:gpt-5 --execute                 # really drive the PC
-    python live_agent.py --model ollama:qwen2.5vl --execute             # local model, no key
-    python live_agent.py --model "cmd:claude -p"                        # Claude Code CLI (text only)
-    python live_agent.py --model openai:gpt-5 --once "open notepad and write a haiku"
+    python live_agent.py --model claude-code:haiku                 # your Claude subscription
+    python live_agent.py --model claude-code:haiku --execute --voice
+    python live_agent.py --model anthropic:claude-sonnet-5-5       # API key instead
+    python live_agent.py --model openai:gpt-5 --execute
+    python live_agent.py --model ollama:qwen2.5vl --execute        # local model, no key
+    python live_agent.py --model claude-code --once "open notepad and write a haiku"
 
-Models: anthropic:, openai:, gemini:, ollama:, compat: (any OpenAI-compatible
-server via OPENAI_BASE_URL), cmd: (any CLI reading the prompt on stdin).
-Keys come from ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY.
+Models: claude-code[:model] (the `claude` CLI, logged in with your subscription),
+anthropic:, openai:, gemini:, ollama:, compat: (OPENAI_BASE_URL), cmd: (any CLI).
+For speed use a fast model (claude-code:haiku). Simple commands ("open notepad",
+"press ctrl+s", "undo", "scroll down") run instantly with no model call.
 
 While it runs:
   type a command   give it a new task (also takes control back after a pause)
@@ -26,10 +28,10 @@ import json
 import sys
 from typing import Optional
 
-from src.agent.streaming import (Action, ActionKind, DesktopExecutor, DryRunExecutor,
-                                 ModelStreamingPolicy, Rule, SafetyGate, ScriptedPolicy,
-                                 StreamingAgentLoop, SyntheticFrameSource, is_vision,
-                                 make_complete, solid_thumb)
+from src.agent.streaming import (SYSTEM_PROMPT, Action, ActionKind, DesktopExecutor,
+                                 DryRunExecutor, InstantPolicy, Rule, SafetyGate,
+                                 ScriptedPolicy, StreamingAgentLoop, SyntheticFrameSource,
+                                 make_model, solid_thumb)
 
 
 def demo_policy() -> ScriptedPolicy:
@@ -107,24 +109,28 @@ async def main() -> int:
     ap.add_argument("--execute", action="store_true", help="really move the mouse / type")
     ap.add_argument("--no-screen", action="store_true", help="don't capture the real screen")
     ap.add_argument("--once", metavar="TASK", help="run one task and exit")
-    ap.add_argument("--fps", type=float, default=6)
+    ap.add_argument("--voice", action="store_true", help="talk to it (faster-whisper + mic)")
+    ap.add_argument("--whisper-model", default="base.en")
+    ap.add_argument("--image-width", type=int, default=1280,
+                    help="screenshot width sent to the model (smaller = faster)")
+    ap.add_argument("--no-instant", action="store_true", help="send every command to the model")
+    ap.add_argument("--fps", type=float, default=8)
     ap.add_argument("--max-actions", type=int, default=60, help="per task")
     ap.add_argument("--no-kernel", action="store_true", help="skip SecurityKernel (not advised)")
     args = ap.parse_args()
     if not args.model and not args.demo:
         ap.error("pass --model provider:model (or --demo)")
 
+    model = None if args.demo else make_model(args.model)
     if args.no_screen or args.demo:
         source = SyntheticFrameSource([solid_thumb(30)])
     else:
         from src.agent.streaming import ScreenFrameSource
-        source = ScreenFrameSource(encode_full=is_vision(args.model))
+        source = ScreenFrameSource(encode_full=model.vision, full_max_width=args.image_width)
 
-    if args.demo:
-        policy = demo_policy()
-    else:
-        policy = ModelStreamingPolicy(make_complete(args.model),
-                                      send_images=is_vision(args.model))
+    policy = demo_policy() if model is None else model.policy()
+    if not args.no_instant:
+        policy = InstantPolicy(policy)
     kernel = None
     if not args.no_kernel:
         from src.agent.security.security_kernel import SecurityKernel
@@ -141,14 +147,28 @@ async def main() -> int:
 
     print(f"[live_agent] {args.model or 'demo'} · "
           f"{'EXECUTING on this computer' if args.execute else 'dry run (add --execute to act)'}")
-    if args.once:
-        reader = asyncio.create_task(term.read_commands(loop))  # for confirmations
-        summary = await loop.run(args.once)
-        reader.cancel()
-    else:
-        print("Type what you want done. /stop to quit.")
-        reader = asyncio.create_task(term.read_commands(loop))
-        summary = await loop.run()
+    background = []
+    if model is not None and model.session is not None:
+        print("[live_agent] starting Claude Code…")
+        await model.session.warm_up(SYSTEM_PROMPT)    # first command then answers at once
+    if args.voice:
+        from src.agent.streaming.voice import FasterWhisperTranscriber, VoiceListener, run_microphone
+        print(f"[live_agent] loading speech model {args.whisper_model}…")
+        listener = VoiceListener(loop, FasterWhisperTranscriber(args.whisper_model))
+        background.append(asyncio.create_task(run_microphone(listener)))
+        print("[live_agent] listening: just talk. Say 'stop' to pause.")
+    background.append(asyncio.create_task(term.read_commands(loop)))  # commands + confirmations
+    try:
+        if args.once:
+            summary = await loop.run(args.once)
+        else:
+            print("Type what you want done. /stop to quit.")
+            summary = await loop.run()
+    finally:
+        for t in background:
+            t.cancel()
+        if model is not None:
+            await model.close()
     print(json.dumps(summary, indent=2))
     return 0
 

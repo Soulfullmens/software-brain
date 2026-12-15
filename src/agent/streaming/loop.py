@@ -48,7 +48,8 @@ class StreamingAgentLoop:
                  max_wait_action: float = 5.0,
                  on_event: Optional[EventHandler] = None,
                  keep_events: int = 1000,
-                 persistent: bool = False):
+                 persistent: bool = False,
+                 settle_timeout: float = 0.4):
         self.source = source
         self.policy = policy
         self.executor = executor or DryRunExecutor()
@@ -68,6 +69,9 @@ class StreamingAgentLoop:
         # not the loop; the next instruction starts a new task. Stop with
         # interrupt() (or max_seconds).
         self.persistent = persistent
+        # After an input action, wait (at most this long) for a screen capture
+        # taken after it, so the policy sees the effect of what it just did.
+        self.settle_timeout = settle_timeout
 
         # state
         self.instruction = ""
@@ -94,12 +98,16 @@ class StreamingAgentLoop:
         self._frames_emitted = 0
         self._policy_calls = 0
         self._policy_ms: List[float] = []
+        self._first_action_ms: List[float] = []
+        self._last_capture_ts = 0.0
+        self._last_input_end = 0.0
+        self._captured = asyncio.Event()
 
     # ── public control (safe to call from other tasks, UI handlers, voice) ──
 
-    def feed(self, text: str, final: bool = False) -> None:
-        """Push the next piece of the instruction."""
-        self._instr_q.put_nowait(InstructionChunk(text=text, final=final))
+    def feed(self, text: str, final: bool = False, replace: bool = False) -> None:
+        """Push the next piece of the instruction (``replace``: the whole text so far)."""
+        self._instr_q.put_nowait(InstructionChunk(text=text, final=final, replace=replace))
 
     def pause(self, reason: str = "user") -> None:
         if not self.paused:
@@ -168,6 +176,8 @@ class StreamingAgentLoop:
             "frames_sent_to_policy": self._frames_emitted,
             "policy_calls": self._policy_calls,
             "policy_ms_p50": round(statistics.median(self._policy_ms), 1) if self._policy_ms else None,
+            "first_action_ms_p50": (round(statistics.median(self._first_action_ms), 1)
+                                    if self._first_action_ms else None),
             "action_latency_ms_p50": round(statistics.median(lat), 1) if lat else None,
             "seconds": round(time.monotonic() - getattr(self, "_start", time.monotonic()), 2),
         }
@@ -200,7 +210,9 @@ class StreamingAgentLoop:
                     pass
             if self.paused and chunk.text.strip():
                 self.resume()       # giving a new command hands control back
-            if chunk.text:
+            if chunk.replace:
+                self.instruction = chunk.text
+            elif chunk.text:
                 sep = "" if (not self.instruction or self.instruction.endswith(" ")
                              or chunk.text.startswith(" ")) else " "
                 self.instruction += sep + chunk.text
@@ -215,10 +227,14 @@ class StreamingAgentLoop:
             frame = await self.source.capture()
             if frame is not None:
                 self._frames_captured += 1
+                self._last_capture_ts = time.monotonic()
+                self._captured.set()
                 out = self.differ.process(frame)
+                # The policy always gets the newest capture; the differ only
+                # decides whether a change is worth waking the policy for.
+                self.latest_frame = frame
                 if out is not None:
                     self._frames_emitted += 1
-                    self.latest_frame = out
                     self._emit(LoopEventType.FRAME, seq=out.seq,
                                changed=round(out.changed_ratio, 3),
                                regions=len(out.dirty), keyframe=out.keyframe)
@@ -234,6 +250,9 @@ class StreamingAgentLoop:
                 continue
             if not self.instruction.strip():
                 continue    # nothing asked yet; keep watching
+            if (self._queue or self._inflight) and "instruction" not in self._wake_reasons:
+                continue    # let queued actions run first; their results wake us again
+            await self._settle()
             reasons, self._wake_reasons = ",".join(sorted(self._wake_reasons)), set()
             ctx = PolicyContext(instruction=self.instruction,
                                 instruction_final=self.instruction_final,
@@ -243,26 +262,30 @@ class StreamingAgentLoop:
                                 reason=reasons, memo=self.memo)
             self._deciding = True
             t0 = time.monotonic()
+            seq = self.latest_frame.seq if self.latest_frame else -1
+            turn = self._turn_start
+            first = True
             try:
-                actions = await self.policy.step(ctx)
+                if hasattr(self.policy, "stream_step"):
+                    # Each action is queued (and starts running) as soon as the
+                    # model has written it, while the rest of the reply streams.
+                    async for a in self.policy.stream_step(ctx):
+                        if first:
+                            self._first_action_ms.append((time.monotonic() - t0) * 1000)
+                            first = False
+                        if self.paused or turn != self._turn_start or self._finished.is_set():
+                            continue    # human took over / task replaced: drain, don't run
+                        self._enqueue(a, seq)
+                else:
+                    for a in await self.policy.step(ctx):
+                        if not self.paused:
+                            self._enqueue(a, seq)
             except Exception as e:
                 self._emit(LoopEventType.ERROR, task="policy", error=repr(e))
-                actions = []
             finally:
                 self._deciding = False
             self._policy_calls += 1
             self._policy_ms.append((time.monotonic() - t0) * 1000)
-            if self.paused:
-                continue    # human grabbed control while we were thinking
-            seq = self.latest_frame.seq if self.latest_frame else -1
-            for a in actions:
-                a.based_on_frame = seq
-                self._queue.append(a)
-                self._emit(LoopEventType.PLANNED, id=a.id, kind=a.kind.value,
-                           params=a.params, rationale=a.rationale)
-            if actions:
-                self._touch()
-                self._queue_ready.set()
 
     async def _act(self) -> None:
         while True:
@@ -354,8 +377,11 @@ class StreamingAgentLoop:
             out = await self.executor.execute(action)
         except Exception as e:
             return result(ResultStatus.FAILED, repr(e))
-        if action.kind in (ActionKind.CLICK, ActionKind.MOVE):
+        if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.MOVE):
             self.override.agent_moved_to(action.params.get("x", 0), action.params.get("y", 0))
+        elif action.kind == ActionKind.DRAG:
+            self.override.agent_moved_to(action.params.get("to_x", 0), action.params.get("to_y", 0))
+        self._last_input_end = time.monotonic()
         return result(ResultStatus.EXECUTED, decision.reason, out)
 
     def _record(self, r: ActionResult) -> None:
@@ -365,6 +391,27 @@ class StreamingAgentLoop:
                    latency_ms=round(r.latency_ms, 1))
         self._touch()
         self._poke("result")
+
+    async def _settle(self) -> None:
+        """Wait for a capture newer than the last input action (bounded)."""
+        deadline = time.monotonic() + self.settle_timeout
+        while self._last_capture_ts <= self._last_input_end:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self._captured.clear()
+            try:
+                await asyncio.wait_for(self._captured.wait(), remaining)
+            except asyncio.TimeoutError:
+                return
+
+    def _enqueue(self, a: Action, seq: int) -> None:
+        a.based_on_frame = seq
+        self._queue.append(a)
+        self._emit(LoopEventType.PLANNED, id=a.id, kind=a.kind.value,
+                   params=a.params, rationale=a.rationale)
+        self._touch()
+        self._queue_ready.set()
 
     def _end_turn(self, summary: str) -> None:
         self._turn_done = True

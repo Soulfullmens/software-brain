@@ -17,7 +17,7 @@ from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 from .events import Frame
 
-THUMB_W, THUMB_H = 64, 36   # 16:9 grayscale thumbnail used for diffing
+THUMB_W, THUMB_H = 128, 72  # 16:9 grayscale thumbnail used for diffing
 
 
 class FrameSource:
@@ -41,8 +41,8 @@ class FrameDiffer:
     emitted frame.
     """
 
-    def __init__(self, grid: Tuple[int, int] = (8, 6), pixel_tol: int = 12,
-                 min_change: float = 0.01, keyframe_every: float = 2.0):
+    def __init__(self, grid: Tuple[int, int] = (16, 9), pixel_tol: int = 10,
+                 min_change: float = 0.005, keyframe_every: float = 2.0):
         self.cols, self.rows = grid
         self.pixel_tol = pixel_tol
         self.min_change = min_change
@@ -124,18 +124,18 @@ class SyntheticFrameSource(FrameSource):
         self._thumbs = list(thumbs)
         self.width, self.height = width, height
         self.thumb_w, self.thumb_h = thumb_w, thumb_h
-        self._i = 0
+        self._next = 0          # index of the frame the next capture returns
         self._seq = 0
         self._clock = clock
 
     def push(self, thumb: bytes) -> None:
         """Make ``thumb`` the next (and from then on, current) frame."""
-        self._thumbs = self._thumbs[: self._i + 1] + [thumb]
+        self._thumbs = self._thumbs[: self._next] + [thumb]
 
     async def capture(self) -> Optional[Frame]:
-        thumb = self._thumbs[min(self._i, len(self._thumbs) - 1)]
-        if self._i < len(self._thumbs) - 1:
-            self._i += 1
+        idx = min(self._next, len(self._thumbs) - 1)
+        thumb = self._thumbs[idx]
+        self._next = idx + 1
         self._seq += 1
         return Frame(seq=self._seq, ts=self._clock(), width=self.width,
                      height=self.height, thumb=thumb,
@@ -154,9 +154,14 @@ class ScreenFrameSource(FrameSource):
     """
 
     def __init__(self, monitor: int = 1, encode_full: bool = False,
-                 full_max_width: int = 1280):
+                 full_max_width: int = 1280, image_format: str = "jpeg",
+                 jpeg_quality: int = 70):
         self.encode_full = encode_full
         self.full_max_width = full_max_width
+        # JPEG at q70 is typically 5-10x smaller than PNG for a desktop, which
+        # means less to upload and fewer image tokens: faster model replies.
+        self.image_format = image_format.lower()
+        self.jpeg_quality = jpeg_quality
         self._seq = 0
         self._sct = None
         self._monitor = monitor
@@ -198,7 +203,10 @@ class ScreenFrameSource(FrameSource):
                 ratio = self.full_max_width / full.width
                 full = full.resize((self.full_max_width, int(full.height * ratio)))
             buf = io.BytesIO()
-            full.save(buf, format="PNG", optimize=False)
+            if self.image_format in ("jpeg", "jpg"):
+                full.convert("RGB").save(buf, format="JPEG", quality=self.jpeg_quality)
+            else:
+                full.save(buf, format="PNG", optimize=False)
             image = buf.getvalue()
             image_w, image_h = full.width, full.height
         self._seq += 1
