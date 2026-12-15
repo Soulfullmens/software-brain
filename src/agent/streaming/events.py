@@ -130,6 +130,7 @@ class LoopEventType(str, Enum):
     INSTRUCTION = "instruction"
     PLANNED = "planned"
     CONFIRM_REQUIRED = "confirm_required"
+    ACTION_STARTED = "action_started"   # about to run: show the user what and where
     ACTION_RESULT = "action_result"
     HUMAN_OVERRIDE = "human_override"
     PAUSED = "paused"

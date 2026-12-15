@@ -41,6 +41,7 @@ from src.agent.streaming import (SYSTEM_PROMPT, Action, ActionKind, DesktopExecu
                                  DryRunExecutor, Experience, InstantPolicy, Rule, SafetyGate,
                                  ScriptedPolicy, StreamingAgentLoop, SyntheticFrameSource,
                                  TieredPolicy, make_model, solid_thumb)
+from src.agent.streaming.ownwindow import OwnTerminal, make_dpi_aware
 
 NOTES_PATH = ""             # set from --notes; where `note` actions are saved
 FAST_IMAGE_WIDTH = 1024     # cheap tier: smaller screenshots (~40% fewer image tokens)
@@ -192,6 +193,10 @@ def print_event(ev) -> None:
 
 
 async def main() -> int:
+    # Before anything else: this terminal is the window in front right now.
+    # Remember it so the agent never types or clicks in its own console.
+    make_dpi_aware()
+    own_terminal = OwnTerminal.capture()
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fast", help="cheap model for simple steps, e.g. claude-code:haiku")
@@ -211,6 +216,8 @@ async def main() -> int:
                     help="point at the 4 screen corners to calibrate pointing")
     ap.add_argument("--air-mouse", action="store_true",
                     help="with --camera: pinch to click where you point")
+    ap.add_argument("--no-show", action="store_true",
+                    help="don't show the live panel and click marker on screen")
     ap.add_argument("--no-instant", action="store_true", help="send every command to a model")
     ap.add_argument("--token-budget", type=int, default=60000,
                     help="max estimated input tokens per task (0 = no limit)")
@@ -264,14 +271,35 @@ async def main() -> int:
     if not args.no_kernel:
         from src.agent.security.security_kernel import SecurityKernel
         kernel = SecurityKernel()
-    gate = SafetyGate(kernel, window_title=getattr(executor, "window_title", None))
+    title_fn = getattr(executor, "window_title", None)
+    if not own_terminal.known and title_fn is not None:
+        own_terminal = OwnTerminal.capture(title_fn)
+    gate = SafetyGate(kernel, window_title=title_fn,
+                      own_terminal=own_terminal if own_terminal.known else None)
+
+    overlay = None
+    if not (args.no_screen or args.demo or args.no_show):
+        from src.agent.streaming.overlay import Overlay
+        overlay = Overlay()
+        if not overlay.start():
+            print("[live_agent] (live panel unavailable: tkinter or display missing)")
+            overlay = None
+
+    def on_event(ev) -> None:
+        print_event(ev)
+        if overlay is not None:
+            overlay.on_event(ev)
 
     term = Terminal(session)
     loop = StreamingAgentLoop(
         source, policy, executor=executor, gate=gate, confirm=term.confirm, fps=args.fps,
-        max_actions=args.max_actions, on_event=print_event,
+        max_actions=args.max_actions, on_event=on_event,
+        preview_delay=0.35 if overlay is not None else 0.0,
         persistent=not args.once, max_seconds=3600 * 8 if not args.once else 900,
         idle_timeout=20)
+    if overlay is not None:
+        from src.agent.streaming.overlay import PROMPT_NOTE
+        loop.memo["overlay"] = PROMPT_NOTE      # in case capture exclusion isn't supported
 
     names = "demo" if args.demo else (fast_spec if fast_spec == strong_spec
                                       else f"fast={fast_spec} strong={strong_spec} mode={args.mode}")
@@ -318,6 +346,8 @@ async def main() -> int:
     finally:
         for t in background:
             t.cancel()
+        if overlay is not None:
+            overlay.close()
         await session.close()
     if router is not None:
         summary["model_usage"] = router.usage()

@@ -50,6 +50,9 @@ BROWSER_TITLE = re.compile(r"(google chrome|microsoft.? edge|firefox|brave|opera
                            re.I)
 
 
+# Keys that move focus away from the current window: always allowed.
+SWITCH_KEYS = {"alt+tab", "win", "ctrl+esc", "alt+esc", "win+tab", "win+d"}
+
 CLOSE_KEYS = {"esc", "escape", "ctrl+w", "alt+f4", "alt+left", "browserback"}
 
 
@@ -170,8 +173,12 @@ class SafetyGate:
                  extra_sensitive: Optional[re.Pattern] = None,
                  window_title: Optional[Callable[[], Optional[str]]] = None,
                  sensitive_windows: Optional[re.Pattern] = SENSITIVE_WINDOWS,
-                 blocked_windows: Optional[re.Pattern] = None):
+                 blocked_windows: Optional[re.Pattern] = None,
+                 own_terminal: Any = None):
         self.kernel = kernel
+        # The agent's own control terminal (ownwindow.OwnTerminal): never typed
+        # or clicked in, or the agent would talk to (and answer) itself.
+        self.own_terminal = own_terminal
         self.tool_name = tool_name
         self.extra_sensitive = extra_sensitive
         # window_title() -> title of the focused window, if the platform can tell
@@ -207,6 +214,28 @@ class SafetyGate:
             return "matches configured sensitive pattern"
         return None
 
+    def _own_terminal_hit(self, action: Action) -> Optional[str]:
+        t = self.own_terminal
+        if t is None:
+            return None
+        why = ("that is the agent's own control terminal, where the user talks to it; "
+               "switch to the app you need first (launch it, alt+tab, or its taskbar icon)")
+        try:
+            if action.kind in (ActionKind.TYPE, ActionKind.KEY):
+                key = str(action.params.get("key", "")).lower().replace(" ", "")
+                if action.kind == ActionKind.KEY and key in SWITCH_KEYS:
+                    return None
+                return why if t.focused() else None
+            if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.DRAG):
+                p = action.params
+                pts = [(p.get("x", 0), p.get("y", 0))]
+                if action.kind == ActionKind.DRAG:
+                    pts.append((p.get("to_x", 0), p.get("to_y", 0)))
+                return why if any(t.contains(float(x), float(y)) for x, y in pts) else None
+        except Exception:
+            return None
+        return None
+
     def _title(self) -> Optional[str]:
         if not self.window_title:
             return None
@@ -218,6 +247,9 @@ class SafetyGate:
     async def check(self, action: Action, instruction: str = "") -> GateDecision:
         if action.kind not in INPUT_KINDS:
             return GateDecision(True, reason="non-input action")
+        own = self._own_terminal_hit(action)
+        if own:
+            return GateDecision(False, reason=own, verdict="block")
         title = self._title()
         if title and self.blocked_windows and self.blocked_windows.search(title):
             return GateDecision(False, reason=f"agent may not act in {title[:60]!r}",

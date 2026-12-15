@@ -49,7 +49,8 @@ class StreamingAgentLoop:
                  on_event: Optional[EventHandler] = None,
                  keep_events: int = 1000,
                  persistent: bool = False,
-                 settle_timeout: float = 0.4):
+                 settle_timeout: float = 0.4,
+                 preview_delay: float = 0.0):
         self.source = source
         self.policy = policy
         self.executor = executor or DryRunExecutor()
@@ -72,6 +73,9 @@ class StreamingAgentLoop:
         # After an input action, wait (at most this long) for a screen capture
         # taken after it, so the policy sees the effect of what it just did.
         self.settle_timeout = settle_timeout
+        # Pause this long before a click/drag after announcing it, so an on-screen
+        # marker can show the user where the agent is about to click.
+        self.preview_delay = preview_delay
         # Give up on a task after this many model errors in a row, instead of
         # retrying forever (e.g. the network is down).
         self.max_policy_errors = 3
@@ -408,6 +412,11 @@ class StreamingAgentLoop:
             if self.paused or self._finished.is_set():
                 return result(ResultStatus.CANCELLED, "paused while awaiting confirmation")
 
+        self._emit(LoopEventType.ACTION_STARTED, id=action.id, kind=action.kind.value,
+                   params=action.params, rationale=action.rationale)
+        if self.preview_delay and action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK,
+                                                  ActionKind.DRAG):
+            await asyncio.sleep(self.preview_delay)
         try:
             out = await self.executor.execute(action)
         except Exception as e:
@@ -455,6 +464,11 @@ class StreamingAgentLoop:
         A new tab or window right after a click is often an ad or pop-up; the
         model is told so it can close it at once instead of carrying on there.
         """
+        own = getattr(self.gate, "own_terminal", None)
+        try:
+            self.memo["own_terminal"] = bool(own is not None and own.focused())
+        except Exception:
+            self.memo["own_terminal"] = False
         get = getattr(self.executor, "window_title", None)
         if get is None:
             return

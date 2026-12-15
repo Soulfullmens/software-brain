@@ -142,6 +142,17 @@ only; real desktops and other models will vary.
   or payments).
 - Screenshots go to whichever model you choose; use `ollama:` to keep them on your PC.
 
+**See what it is doing:** with a real screen, a small panel in the bottom-right corner
+shows the task, the step it is doing right now and why, and anything waiting for your
+yes; a red ring marks the point it is about to click, a moment before it clicks.
+Both are click-through and never take focus, and on Windows 10 2004+ they are hidden
+from the agent's own screenshots. `--no-show` turns them off.
+
+**It never uses its own terminal:** the window you started it from is remembered at
+startup. The agent may not type, press keys or click in it (switching away with
+alt+tab is allowed), and the model is told when that window is in front, so its typing
+can never mix into your commands or answer its own safety questions.
+
 **Short requests, whole goals:** "i wanna watch a movie" means pick a well-rated one,
 find where it streams legally, open it and press play. "Watch reels and learn" means
 watch several and save the useful points: each `note` action is printed and appended

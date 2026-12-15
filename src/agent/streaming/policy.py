@@ -371,6 +371,14 @@ class ModelStreamingPolicy(StreamingPolicy):
         win = ctx.memo.get("window") if ctx.memo else None
         if win:
             lines.append(f"ACTIVE WINDOW: {win[:120]!r}")
+        if ctx.memo and ctx.memo.get("own_terminal"):
+            lines.append("THE WINDOW IN FRONT IS YOUR OWN CONTROL TERMINAL (where the user types "
+                         "to you). It is not the app to use: never type, press keys or click in "
+                         "it. Bring the right app forward first (launch it, alt+tab, or click "
+                         "it on the taskbar).")
+        note = ctx.memo.get("overlay") if ctx.memo else None
+        if note:
+            lines.append(note)
         changed = ctx.memo.get("window_changed") if ctx.memo else None
         if changed:
             lines.append(f"WINDOW CHANGED after your {changed['after']}: "

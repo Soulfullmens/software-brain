@@ -1408,3 +1408,70 @@ class TestDownloadWindows:
         assert gate.is_sensitive(click)
         assert gate.is_sensitive(close) is None
 
+
+class FakeTerminal:
+    """Stands in for ownwindow.OwnTerminal: in front, covering x < 500."""
+    def __init__(self, focused=True):
+        self._focused = focused
+
+    def focused(self):
+        return self._focused
+
+    def contains(self, x, y):
+        return x < 500
+
+
+class TestOwnTerminal:
+    def test_agent_cannot_type_press_or_click_in_its_own_terminal(self):
+        gate = SafetyGate(own_terminal=FakeTerminal())
+        typed = asyncio.run(gate.check(Action(ActionKind.TYPE, {"text": "y"})))
+        enter = asyncio.run(gate.check(Action(ActionKind.KEY, {"key": "enter"})))
+        inside = asyncio.run(gate.check(Action(ActionKind.CLICK, {"x": 100, "y": 100})))
+        assert not typed.allowed and "own control terminal" in typed.reason
+        assert not enter.allowed and not inside.allowed
+
+    def test_switching_away_and_clicking_elsewhere_are_allowed(self):
+        gate = SafetyGate(own_terminal=FakeTerminal())
+        assert asyncio.run(gate.check(Action(ActionKind.KEY, {"key": "alt+tab"}))).allowed
+        assert asyncio.run(gate.check(Action(ActionKind.CLICK, {"x": 900, "y": 100}))).allowed
+        assert asyncio.run(gate.check(Action(ActionKind.LAUNCH, {"name": "chrome"}))).allowed
+
+    def test_typing_is_fine_once_another_window_is_in_front(self):
+        gate = SafetyGate(own_terminal=FakeTerminal(focused=False))
+        assert asyncio.run(gate.check(Action(ActionKind.TYPE, {"text": "hello"}))).allowed
+
+    def test_model_is_warned_when_its_terminal_is_in_front(self):
+        prompts = []
+
+        async def complete(system, prompt, image):
+            prompts.append(prompt)
+            return '{"actions": [{"kind": "done", "params": {}}]}'
+
+        loop = make_loop(ModelStreamingPolicy(complete=complete),
+                         gate=SafetyGate(own_terminal=FakeTerminal()))
+        asyncio.run(loop.run("open claude code"))
+        assert "YOUR OWN CONTROL TERMINAL" in prompts[0]
+
+
+class TestLiveView:
+    def test_action_started_comes_before_the_result(self):
+        loop = make_loop(ScriptedPolicy([Rule("go", [CLICK])]), preview_delay=0.01)
+        asyncio.run(loop.run("go"))
+        kinds = [e.type for e in loop.events
+                 if e.type in (LoopEventType.ACTION_STARTED, LoopEventType.ACTION_RESULT)
+                 and e.data.get("kind") == "click"]
+        assert kinds == [LoopEventType.ACTION_STARTED, LoopEventType.ACTION_RESULT]
+
+    def test_panel_text_and_click_marker(self):
+        from src.agent.streaming.overlay import view_for_event
+        v = view_for_event("action_started", {"kind": "click", "params": {"x": 640, "y": 80},
+                                              "rationale": "open the search box"})
+        assert v["step"] == "Click at (640, 80)" and v["mark"] == (640, 80)
+        assert v["why"] == "open the search box"
+        assert view_for_event("action_result", {"status": "executed", "kind": "click"}) == {"mark": None}
+        blocked = view_for_event("action_result", {"status": "blocked", "kind": "type",
+                                                   "params": {"text": "hi"}, "detail": "own terminal"})
+        assert blocked["state"] == "failed" and blocked["step"].startswith("Blocked")
+        typed = view_for_event("action_started", {"kind": "type", "params": {"text": "movies"}})
+        assert typed["step"] == 'Type "movies"' and typed["mark"] is None
+
