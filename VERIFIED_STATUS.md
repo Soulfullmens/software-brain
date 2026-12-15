@@ -73,6 +73,15 @@ A file existing is not proof of a feature working. Tests are proof.
 | Per-task token budget | VERIFIED | `test_token_budget_stops_task` (estimates, not billed tokens) |
 | Typing secrets / acting in sensitive windows needs confirmation; stronger model gets no extra rights | VERIFIED | `TestExtraSecurity` |
 | Router picks well on real tasks over time | UNVERIFIED | Needs real usage history |
+| Hand tracker + gesture classifier on real photos (point, fist, victory, thumbs up) | VERIFIED (manual) | MediaPipe HandLandmarker on MediaPipe's sample photos: all 4 classified correctly; 12.6 ms/frame CPU |
+| Fist is not mistaken for a pinch (air-mouse click) | VERIFIED | `test_classify` + real fist photo |
+| Pointing calibration (homography), smoothing, palm = pause, pinch = one click | VERIFIED | `TestGestures` (synthetic landmarks) |
+| Point + "click that" with a real model | VERIFIED (manual) | Real Claude Haiku clicked the pointed-at button in 0.97 s (rendered desktop, dry run) |
+| Air-mouse clicks pass the safety gate | VERIFIED | `test_air_mouse_click_still_goes_through_safety_gate` |
+| Live webcam on a real PC | UNVERIFIED | No camera here |
+| Adaptive noise floor: hears quieter distant speech, ignores steady noise | VERIFIED | `TestFarVoice` (synthetic audio) |
+| Learned network: Adam, rehearsal, blend beats rules alone on unseen phrasings | VERIFIED | `TestStrongerLearning`; held-out 95% vs 92% (12 test phrases) |
+| Click skills replay only on a matching screen, hand over mid-task otherwise | VERIFIED | `TestVisualSkills` |
 | API models (anthropic/openai/gemini/ollama) complete real tasks | UNVERIFIED | Request format tested against mocks only; no keys here |
 | Real screen capture (`mss`/`pyautogui`) and real input via `DesktopToolV2` | UNVERIFIED | Needs a display; CI is headless |
 | A vision model plans good actions from live frames | UNVERIFIED | Needs an API key and a benchmark; only a fake model is tested |

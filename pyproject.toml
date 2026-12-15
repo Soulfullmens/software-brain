@@ -50,6 +50,10 @@ live = [
     "pyautogui>=0.9.54",
     "pyperclip>=1.8.0",
 ]
+live-camera = [
+    "mediapipe>=0.10.0",
+    "opencv-python>=4.8.0",
+]
 live-voice = [
     "faster-whisper>=1.0.0",
     "sounddevice>=0.4.6",

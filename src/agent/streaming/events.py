@@ -98,6 +98,10 @@ class Action:
     # Params as the model wrote them (screenshot coordinates), before scaling
     # to the real screen. Shown back to the model in its action history.
     model_params: Optional[Dict[str, Any]] = None
+    # Fingerprint of the screen right before this action ran (frames.signature)
+    # and the screen size, so a learned skill can check it is safe to replay.
+    screen_sig: Optional[bytes] = None
+    screen_size: Optional[Tuple[int, int]] = None
 
 
 class ResultStatus(str, Enum):

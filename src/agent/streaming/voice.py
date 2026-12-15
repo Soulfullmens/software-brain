@@ -64,11 +64,19 @@ class VoiceListener:
     def __init__(self, loop: Any, transcriber: Transcriber, sample_rate: int = 16000,
                  energy_threshold: float = 500.0, silence_ms: int = 700,
                  partial_every: float = 0.8, min_speech_ms: int = 250,
-                 clock=time.monotonic):
+                 clock=time.monotonic, adaptive: bool = True,
+                 noise_ratio: float = 2.5, min_threshold: float = 120.0):
         self.loop = loop
         self.transcriber = transcriber
         self.sample_rate = sample_rate
         self.threshold = energy_threshold
+        # Adaptive mode learns the room's background noise and listens for
+        # anything ``noise_ratio`` times louder: quiet rooms then hear you from
+        # across the room, noisy ones don't trigger on the fan.
+        self.adaptive = adaptive
+        self.noise_ratio = noise_ratio
+        self.min_threshold = min_threshold
+        self.noise_floor: Optional[float] = None
         self.silence_s = silence_ms / 1000
         self.partial_every = partial_every
         self.min_speech_s = min_speech_ms / 1000
@@ -116,7 +124,14 @@ class VoiceListener:
 
     async def process(self, block: bytes) -> None:
         now = self.clock()
-        loud = rms(block) >= self.threshold
+        level = rms(block)
+        if self.adaptive:
+            if not self._speaking and level < self.threshold:     # clearly not speech
+                nf = self.noise_floor
+                self.noise_floor = level if nf is None else 0.95 * nf + 0.05 * level
+            if self.noise_floor is not None:
+                self.threshold = max(self.min_threshold, self.noise_floor * self.noise_ratio)
+        loud = level >= self.threshold
         if loud:
             if not self._speaking:
                 self._speaking = True

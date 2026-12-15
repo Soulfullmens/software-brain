@@ -1025,3 +1025,238 @@ class TestExtraSecurity:
         asyncio.run(loop.run("email the report to bob"))
         assert loop.executor.performed == []
         assert (ActionKind.CLICK, ResultStatus.DECLINED) in statuses(loop)
+
+
+# ── hands, pointing, far-field voice ───────────────────────────────────────
+
+from src.agent.streaming.gestures import (  # noqa: E402
+    FIST, OPEN_PALM, PINCH, POINT, Calibrator, GestureController, OneEuro, PointerMapper,
+    apply_h, classify, homography,
+)
+
+
+def make_hand(extended=(), pinch=False, at=(0.0, 0.0)):
+    """21 MediaPipe-style landmarks for a hand facing the camera."""
+    dx, dy = at
+    lm = [(0.5, 0.8)] + [(0, 0)] * 20
+    lm[1], lm[2], lm[3] = (0.42, 0.75), (0.38, 0.7), (0.35, 0.65)
+    lm[4] = (0.3, 0.6) if "thumb" in extended else (0.45, 0.66)
+    for name, base, x in (("index", 5, 0.45), ("middle", 9, 0.5), ("ring", 13, 0.55),
+                          ("pinky", 17, 0.6)):
+        lm[base] = (x, 0.6)
+        if name in extended:
+            lm[base + 1], lm[base + 2], lm[base + 3] = (x, 0.5), (x, 0.45), (x, 0.4)
+        else:
+            lm[base + 1], lm[base + 2], lm[base + 3] = (x, 0.55), (x, 0.6), (x, 0.63)
+    if pinch:
+        lm[4] = (lm[8][0] + 0.01, lm[8][1] + 0.01)
+    return [(x + dx, y + dy) for x, y in lm]
+
+
+class FakeLoop:
+    def __init__(self):
+        self.pointer, self.paused, self.injected = None, [], []
+
+    def set_pointer(self, x, y, source=""):
+        self.pointer = (x, y)
+
+    def pause(self, reason=""):
+        self.paused.append(reason)
+
+    def inject(self, action):
+        self.injected.append(action)
+
+
+class TestGestures:
+    def test_classify(self):
+        assert classify(make_hand({"index"})) == POINT
+        assert classify(make_hand({"thumb", "index", "middle", "ring", "pinky"})) == OPEN_PALM
+        assert classify(make_hand()) == FIST
+        assert classify(make_hand({"index"}, pinch=True)) == PINCH
+        assert classify(None) == "none"
+
+    def test_homography_maps_calibration_exactly(self):
+        src = [(0.3, 0.2), (0.75, 0.25), (0.8, 0.7), (0.25, 0.65)]     # skewed camera view
+        dst = [(0, 0), (1920, 0), (1920, 1080), (0, 1080)]
+        h = homography(src, dst)
+        for s, d in zip(src, dst):
+            x, y = apply_h(h, s)
+            assert abs(x - d[0]) < 1e-6 and abs(y - d[1]) < 1e-6
+
+    def test_calibrated_pointer_hits_screen_corners(self):
+        m = PointerMapper(1920, 1080, mirror=True)
+        cal = Calibrator(hold=0.3)
+        corners = [(0.7, 0.2), (0.3, 0.2), (0.3, 0.7), (0.7, 0.7)]   # mirrored webcam
+        t = 0.0
+        for c in corners:
+            got = None
+            while got is None:
+                t += 0.05
+                got = cal.feed(POINT, c, t)
+        assert cal.done
+        m.calibrate(cal.points)
+        assert PointerMapper(1920, 1080, h=m.h).map((0.7, 0.2), 0.0) == (0, 0)
+        assert abs(PointerMapper(1920, 1080, h=m.h).map((0.5, 0.45), 0.0)[0] - 960) <= 2
+
+    def test_one_euro_smooths_jitter(self):
+        f = OneEuro()
+        noisy = [500 + (7 if i % 2 else -7) for i in range(60)]
+        out = [f(v, i / 30) for i, v in enumerate(noisy)]
+        spread = max(out[30:]) - min(out[30:])
+        assert spread < 14 * 0.5
+
+    def test_point_sets_pointer_palm_pauses_pinch_clicks_only_in_air_mouse_mode(self):
+        loop = FakeLoop()
+        g = GestureController(loop, PointerMapper(1920, 1080), air_mouse=False)
+        t = 0.0
+        for _ in range(10):
+            t += 0.05
+            g.process(make_hand({"index"}), t)
+        assert loop.pointer is not None
+        for _ in range(3):
+            t += 0.05
+            g.process(make_hand({"index"}, pinch=True), t)
+        assert loop.injected == []                 # air mouse off
+        for _ in range(10):
+            t += 0.05
+            g.process(make_hand({"thumb", "index", "middle", "ring", "pinky"}), t)
+        assert loop.paused == ["open palm"]        # once, not every frame
+
+        loop2 = FakeLoop()
+        g2 = GestureController(loop2, PointerMapper(1920, 1080), air_mouse=True)
+        for _ in range(10):
+            t += 0.05
+            g2.process(make_hand({"index"}), t)
+        for _ in range(5):
+            t += 0.05
+            g2.process(make_hand({"index"}, pinch=True), t)
+        assert len(loop2.injected) == 1            # one click per pinch
+        assert loop2.injected[0].params == {"x": loop2.pointer[0], "y": loop2.pointer[1]}
+
+    def test_air_mouse_click_still_goes_through_safety_gate(self):
+        from src.agent.security.security_kernel import AuthorityLevel, SecurityKernel
+        gate = SafetyGate(SecurityKernel(authority=AuthorityLevel.LOCKED))
+        loop = make_loop(ScriptedPolicy([], finish=False), gate=gate, persistent=True)
+
+        async def main():
+            task = asyncio.create_task(loop.run())
+            await asyncio.sleep(0.05)
+            loop.inject(Action(ActionKind.CLICK, {"x": 5, "y": 5}, "air mouse: user pinched"))
+            await asyncio.sleep(0.2)
+            loop.interrupt()
+            await task
+
+        asyncio.run(main())
+        assert loop.executor.performed == []
+        assert (ActionKind.CLICK, ResultStatus.BLOCKED) in statuses(loop)
+
+    def test_model_is_told_where_user_points(self):
+        log = []
+        loop = make_loop(ModelStreamingPolicy(stream=scripted_model([DONE], log)),
+                         source=SyntheticFrameSource([solid_thumb(0)], width=2560, height=1440))
+        loop.set_pointer(1280, 720)
+        asyncio.run(loop.run("make this red"))
+        assert "USER IS POINTING AT (1280,720)" in log[0]["user"]   # no image: screen coords
+
+
+class TestFarVoice:
+    def run_blocks(self, listener, clock, blocks):
+        async def go():
+            for b in blocks:
+                clock.t += 0.03
+                await listener.process(b)
+                await asyncio.sleep(0)
+        asyncio.run(go())
+
+    def test_quiet_room_hears_distant_speech(self):
+        rec, clock = FeedRecorder(), FakeClock()
+        listener = VoiceListener(rec, FakeTranscriber(["open", "notepad"]), clock=clock,
+                                 energy_threshold=500)
+        room = b"\x28\x00" * 480        # level 40: quiet room
+        far = b"\xc8\x00" * 480         # level 200: speech from across the room (< 500)
+        self.run_blocks(listener, clock, [room] * 60 + [far] * 40 + [room] * 30)
+        assert listener.noise_floor and listener.noise_floor < 60
+        assert [f for f in rec.fed if f[1]]          # a final transcript came through
+
+    def test_noisy_room_does_not_trigger(self):
+        rec, clock = FeedRecorder(), FakeClock()
+        listener = VoiceListener(rec, FakeTranscriber(["x"]), clock=clock, energy_threshold=500)
+        fan = b"\x90\x01" * 480         # level 400 steady fan noise
+        self.run_blocks(listener, clock, [fan] * 200)
+        assert rec.fed == []
+
+
+# ── stronger learning ──────────────────────────────────────────────────────
+
+class TestStrongerLearning:
+    def test_deep_option_trains_with_adam(self):
+        net = TierNet(hidden=(48, 24))
+        first = net.train("model a chair in blender", "strong")
+        for _ in range(20):
+            last = net.train("model a chair in blender", "strong")
+        assert last < first
+        assert net.predict("model a chair in blender")["strong"] > 0.9
+
+    def test_rehearsal_prevents_forgetting(self):
+        net = TierNet()
+        for _ in range(15):
+            net.train("open notepad", "fast")
+        for i in range(40):
+            net.train(f"render scene {i} in blender", "strong")
+        assert net.predict("open notepad")["fast"] > 0.5
+
+    def test_blend_learns_tasks_rules_dont_know(self):
+        e = Experience(None, min_examples=1, trust_k=5)
+        assert e.choose_tier("sculpt a dragon in zbrush")[0] == "fast"    # rules don't know it
+        for _ in range(12):
+            e.net.train("sculpt a face in zbrush", "strong")
+            e.net.train("open notepad", "fast")
+        assert e.choose_tier("sculpt a dragon in zbrush")[0] == "strong"
+
+    def test_old_network_file_is_upgraded_not_crashed(self, tmp_path):
+        p = tmp_path / "exp.json"
+        p.write_text(json.dumps({"version": 1, "net": {"dim": 512, "hidden": 24, "w1": []},
+                                 "skills": [], "stats": {}}))
+        e = Experience(str(p))
+        assert e.net.updates == 0 and e.choose_tier("open notepad")[0] == "fast"
+
+
+class TestVisualSkills:
+    SCREEN_A = solid_thumb(40)
+
+    def _learn(self, tmp_path):
+        exp = Experience(str(tmp_path / "e.json"))
+        reply = ('{"actions": [{"kind": "click", "params": {"x": 100, "y": 50}},'
+                 ' {"kind": "type", "params": {"text": "hi"}}]}')
+        log = []
+        router = TieredPolicy(ModelStreamingPolicy(stream=scripted_model([reply, DONE], log)),
+                              experience=exp)
+        loop = make_loop(router, source=SyntheticFrameSource([self.SCREEN_A]))
+        asyncio.run(loop.run("say hi in the chat box"))
+        sk = exp.skills.find("say hi in the chat box")
+        assert sk and sk.replayable and not sk.keyboard_only and sk.steps[0].get("sig")
+        return log
+
+    def test_click_skill_replays_instantly_when_screen_matches(self, tmp_path):
+        self._learn(tmp_path)
+        log = []
+        router = TieredPolicy(ModelStreamingPolicy(stream=scripted_model([DONE], log)),
+                              experience=Experience(str(tmp_path / "e.json")))
+        loop = make_loop(router, source=SyntheticFrameSource([self.SCREEN_A]))
+        s = asyncio.run(loop.run("in the chat box say hi"))        # word order differs
+        assert log == []                                            # zero model calls
+        assert [a.kind for a in loop.executor.performed] == [ActionKind.CLICK, ActionKind.TYPE]
+        assert loop.executor.performed[0].params == {"x": 100, "y": 50}
+        assert s["status"] == "done"
+
+    def test_different_screen_hands_over_to_model_with_progress_hint(self, tmp_path):
+        self._learn(tmp_path)
+        log = []
+        router = TieredPolicy(ModelStreamingPolicy(stream=scripted_model([DONE], log)),
+                              experience=Experience(str(tmp_path / "e.json")),
+                              max_verify_waits=2)
+        loop = make_loop(router, source=SyntheticFrameSource([solid_thumb(220)]))
+        asyncio.run(loop.run("say hi in the chat box"))
+        assert not [a for a in loop.executor.performed if a.kind == ActionKind.CLICK]
+        assert log and "Replay stopped because the screen looks different" in log[0]["user"]
+        assert router.usage()["skill_handoffs"] == 1

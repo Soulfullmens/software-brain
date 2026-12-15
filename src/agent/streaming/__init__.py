@@ -22,6 +22,7 @@ from .policy import (ModelStreamingPolicy, PolicyContext, Rule, ScriptedPolicy,
                      router_complete)
 from .instant import InstantCommands, InstantPolicy
 from .learning import Experience, SkillMemory, TierNet
+from .gestures import Calibrator, GestureController, PointerMapper
 from .router import TieredPolicy
 from .models import (ClaudeCodeSession, ModelHandle, anthropic_complete, anthropic_stream,
                      command_complete, image_mime, is_vision, make_complete, make_model,
@@ -42,5 +43,5 @@ __all__ = [
     "openai_compatible_complete", "InstantCommands", "InstantPolicy", "ClaudeCodeSession",
     "ModelHandle", "anthropic_stream", "image_mime", "make_model", "openai_compatible_stream",
     "IncrementalActionParser", "SYSTEM_PROMPT", "Experience", "SkillMemory", "TierNet",
-    "TieredPolicy", "find_secret", "FasterWhisperTranscriber", "Transcriber", "VoiceListener",
+    "TieredPolicy", "find_secret", "Calibrator", "GestureController", "PointerMapper", "FasterWhisperTranscriber", "Transcriber", "VoiceListener",
 ]

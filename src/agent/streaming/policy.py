@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence
 
@@ -290,6 +291,7 @@ class ModelStreamingPolicy(StreamingPolicy):
                  name: str = "model"):
         if complete is None and stream is None:
             raise ValueError("need complete= or stream=")
+        self.pointer_ttl = 4.0          # seconds a pointing gesture stays relevant
         self.image_max_width = image_max_width
         self.zoom_max_width = zoom_max_width
         self.name = name
@@ -328,11 +330,28 @@ class ModelStreamingPolicy(StreamingPolicy):
                 regions = ", ".join(f"({int(x*kx)},{int(y*ky)},{int(w*kx)},{int(h*ky)})"
                                     for x, y, w, h in f.dirty[:6])
                 lines.append(f"CHANGED REGIONS: {regions}")
+        ptr = ctx.memo.get("pointer") if ctx.memo else None
+        if ptr and ctx.frame is not None and view is not None and \
+                time.monotonic() - ptr["ts"] <= self.pointer_ttl:
+            px = round(ptr["x"] * view.base_w / ctx.frame.width)
+            py = round(ptr["y"] * view.base_h / ctx.frame.height)
+            lines.append(f"USER IS POINTING AT ({px},{py}) in screenshot pixels "
+                         f"(their {ptr.get('source', 'hand')}). Words like 'this', 'that', "
+                         f"'here', 'there' refer to what is at that spot.")
         hint = ctx.memo.get("hint") if ctx.memo else None
         if hint:
             lines.append(f"HINT (worked before for this task; screen may differ): {hint}")
         def shown(a: Action) -> str:
-            p = a.model_params if a.model_params is not None else a.params
+            p = a.model_params
+            if p is None:
+                # replayed / instant / user actions: params are in screen pixels
+                p = dict(a.params)
+                if ctx.frame is not None and view is not None and ctx.frame.width:
+                    kx, ky = view.base_w / ctx.frame.width, view.base_h / ctx.frame.height
+                    for k, s in (("x", kx), ("to_x", kx), ("w", kx),
+                                 ("y", ky), ("to_y", ky), ("h", ky)):
+                        if isinstance(p.get(k), (int, float)):
+                            p[k] = int(round(p[k] * s))
             return f"{a.kind.value} {json.dumps(p)}"
 
         if ctx.pending:

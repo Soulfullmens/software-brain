@@ -25,7 +25,7 @@ from typing import Any, AsyncIterable, Callable, Deque, Dict, List, Optional, Se
 from .events import (Action, ActionKind, ActionResult, Frame, INPUT_KINDS,
                      InstructionChunk, LoopEvent, LoopEventType, ResultStatus)
 from .executor import ActionExecutor, DryRunExecutor
-from .frames import FrameDiffer, FrameSource
+from .frames import FrameDiffer, FrameSource, signature
 from .policy import PolicyContext, StreamingPolicy
 from .safety import ConfirmFn, HumanOverrideMonitor, SafetyGate, deny_all
 
@@ -108,6 +108,21 @@ class StreamingAgentLoop:
     def feed(self, text: str, final: bool = False, replace: bool = False) -> None:
         """Push the next piece of the instruction (``replace``: the whole text so far)."""
         self._instr_q.put_nowait(InstructionChunk(text=text, final=final, replace=replace))
+
+    def set_pointer(self, x: int, y: int, source: str = "hand") -> None:
+        """Where the user is pointing (screen pixels). The policy sees it while fresh."""
+        self.memo["pointer"] = {"x": int(x), "y": int(y), "ts": time.monotonic(),
+                                "source": source}
+
+    def inject(self, action: Action) -> None:
+        """Run an action the user asked for directly (e.g. an air-mouse pinch).
+
+        It goes through the same safety gate as the model's actions.
+        """
+        self._queue.appendleft(action)
+        self._emit(LoopEventType.PLANNED, id=action.id, kind=action.kind.value,
+                   params=action.params, rationale=action.rationale)
+        self._queue_ready.set()
 
     def pause(self, reason: str = "user") -> None:
         if not self.paused:
@@ -360,6 +375,11 @@ class StreamingAgentLoop:
             self._emit(LoopEventType.HUMAN_OVERRIDE, id=action.id)
             self.pause("human moved the mouse")
             return result(ResultStatus.CANCELLED, "human took control")
+
+        f = self.latest_frame
+        if f is not None and action.screen_sig is None:
+            action.screen_sig = signature(f.thumb, f.thumb_w, f.thumb_h)
+            action.screen_size = (f.width, f.height)
 
         decision = await self.gate.check(action, self.instruction)
         if not decision.allowed:

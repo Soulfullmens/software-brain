@@ -9,6 +9,8 @@ another. Dry run by default: actions are printed, nothing touches your PC.
     python live_agent.py --fast gemini:gemini-flash-latest --strong anthropic:claude-opus-5-5 --execute
     python live_agent.py --fast ollama:qwen2.5vl --strong claude-code:sonnet --voice --execute
     python live_agent.py --model claude-code:haiku          # one model for everything
+    python live_agent.py --fast claude-code:haiku --strong claude-code:opus --camera --voice
+                         # point at something and say "make that red"; open palm = pause
 
 Models: claude-code[:haiku|sonnet|opus] (your Claude subscription via the `claude`
 CLI), anthropic:, openai:, gemini:, ollama:, compat: (OPENAI_BASE_URL), cmd:.
@@ -173,6 +175,13 @@ async def main() -> int:
     ap.add_argument("--once", metavar="TASK", help="run one task and exit")
     ap.add_argument("--voice", action="store_true", help="talk to it (faster-whisper + mic)")
     ap.add_argument("--whisper-model", default="base.en")
+    ap.add_argument("--camera", action="store_true",
+                    help="webcam hand tracking: point at things, open palm = pause")
+    ap.add_argument("--camera-index", type=int, default=0)
+    ap.add_argument("--calibrate", action="store_true",
+                    help="point at the 4 screen corners to calibrate pointing")
+    ap.add_argument("--air-mouse", action="store_true",
+                    help="with --camera: pinch to click where you point")
     ap.add_argument("--no-instant", action="store_true", help="send every command to a model")
     ap.add_argument("--token-budget", type=int, default=60000,
                     help="max estimated input tokens per task (0 = no limit)")
@@ -245,6 +254,26 @@ async def main() -> int:
         listener = VoiceListener(loop, FasterWhisperTranscriber(args.whisper_model))
         background.append(asyncio.create_task(run_microphone(listener)))
         print("[live_agent] listening: just talk. Say 'stop' to pause.")
+    if args.camera:
+        from src.agent.streaming.gestures import (Calibrator, GestureController,
+                                                  PointerMapper, run_camera)
+        cam_file = os.path.join(os.path.expanduser("~"), ".software-brain", "camera.json")
+        sw, sh = source.width or 1920, source.height or 1080
+        mapper = PointerMapper.load(cam_file, sw, sh)
+        calibrator = None
+        if args.calibrate or mapper.h is None:
+            calibrator = Calibrator()
+            print("[live_agent] calibration: point at each screen corner and hold still "
+                  "for a second. Start with the top-left.")
+        controller = GestureController(
+            loop, mapper, air_mouse=args.air_mouse,
+            on_gesture=lambda name, d: print(f"  ✋ gesture: {name} {d if d else ''}"))
+        background.append(asyncio.create_task(run_camera(
+            controller, args.camera_index, calibrator=calibrator,
+            on_calibrated=lambda: (mapper.save(cam_file),
+                                   print("  ✓ calibrated and saved")))))
+        print("[live_agent] camera on: point at things and say 'click that'; "
+              "open palm = pause" + ("; pinch = click" if args.air_mouse else ""))
     background.append(asyncio.create_task(term.read_commands(loop)))  # commands + confirmations
     try:
         if args.once:

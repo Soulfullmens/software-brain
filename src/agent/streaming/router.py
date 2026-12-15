@@ -23,7 +23,8 @@ import json
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
 
 from .events import Action, ActionKind, ActionResult, ResultStatus
-from .learning import Experience
+from .frames import signature, signature_distance
+from .learning import POINTER_KINDS, VERIFY_WAIT, Experience, Skill
 from .policy import PolicyContext, StreamingPolicy
 
 
@@ -34,7 +35,8 @@ class TieredPolicy(StreamingPolicy):
                  experience: Optional[Experience] = None, mode: str = "auto",
                  fast_step_budget: int = 12, repeat_limit: int = 2,
                  replay_skills: bool = True, on_switch=None,
-                 token_budget: Optional[int] = None):
+                 token_budget: Optional[int] = None,
+                 match_tolerance: float = 10.0, max_verify_waits: int = 8):
         self.fast = fast
         self.strong = strong or fast
         self.experience = experience or Experience()
@@ -43,6 +45,8 @@ class TieredPolicy(StreamingPolicy):
         self.repeat_limit = repeat_limit
         self.replay_skills = replay_skills
         self.on_switch = on_switch
+        self.match_tolerance = match_tolerance      # mean |diff| of screen fingerprints
+        self.max_verify_waits = max_verify_waits
         # Estimated input tokens allowed per task (None = unlimited).
         self.token_budget = token_budget
         self.reset_state()
@@ -74,6 +78,7 @@ class TieredPolicy(StreamingPolicy):
             if u is not None:
                 out[name] = dict(u)
         out["skill_replays"] = self.skill_replays
+        out["skill_handoffs"] = self.handoffs
         return out
 
     # ── lifecycle ──
@@ -81,8 +86,11 @@ class TieredPolicy(StreamingPolicy):
         self._tier = "fast"
         self._chosen = False
         self._escalated = False
-        self._replaying: Optional[List[Action]] = None
-        self._replay_failed = False
+        self._replaying: Optional[Skill] = None
+        self._replay_i = 0
+        self._replay_waits = 0
+        self._replayed_all = False
+        self.handoffs = getattr(self, "handoffs", 0)
         self._hint: Optional[str] = None
         self.skill_replays = getattr(self, "skill_replays", 0)
         self._task_tokens_start = self._tokens_used() if hasattr(self, "fast") else 0
@@ -142,26 +150,93 @@ class TieredPolicy(StreamingPolicy):
             return "repeating the same action"
         return None
 
+    # ── skill replay ──
+    def _screen_matches(self, ctx: PolicyContext, step: Dict[str, Any]) -> bool:
+        f = ctx.frame
+        if f is None or not step.get("sig"):
+            return False
+        now = signature(f.thumb, f.thumb_w, f.thumb_h)
+        return signature_distance(now, bytes(step["sig"])) <= self.match_tolerance
+
+    def _start_replay(self, ctx: PolicyContext) -> bool:
+        skill = self.experience.skills.find(ctx.instruction)
+        if skill is None:
+            return False
+        f = ctx.frame
+        size_ok = skill.screen is None or (f is not None and [f.width, f.height] == skill.screen)
+        if skill.replayable and size_ok:
+            self._replaying, self._replay_i, self._replay_waits = skill, 0, 0
+            self.skill_replays += 1
+            return True
+        self._hint = "; ".join(f"{s['kind']} {json.dumps(s['params'])}" for s in skill.steps[:12])
+        return False
+
+    def _handoff(self, ctx: PolicyContext, why: str) -> None:
+        """Stop replaying; the model continues from where the skill got to."""
+        skill = self._replaying
+        self._replaying = None
+        self.handoffs += 1
+        if skill is not None:
+            done = skill.steps[:self._replay_i]
+            rest = skill.steps[self._replay_i:]
+            self._hint = (f"steps already done by a saved routine: "
+                          f"{'; '.join(s['kind'] for s in done) or 'none'}. Replay stopped "
+                          f"because {why}. Remaining steps last time: "
+                          + "; ".join(f"{s['kind']} {json.dumps(s['params'])}" for s in rest[:8]))
+        if self.on_switch:
+            self.on_switch(self._tier, f"saved routine handed over: {why}")
+
+    def _replay_next(self, ctx: PolicyContext) -> Optional[List[Action]]:
+        """Next actions of the skill, or None if replay must hand over."""
+        skill = self._replaying
+        assert skill is not None
+        last = ctx.history[-1] if ctx.history else None
+        if last is not None and last.status not in (ResultStatus.EXECUTED,):
+            self._handoff(ctx, f"{last.action.kind.value} was {last.status.value}")
+            return None
+        steps = skill.steps
+        if self._replay_i >= len(steps):
+            self._replayed_all = True
+            return [Action(ActionKind.DONE, {"summary": "done with a saved routine (no AI call)"},
+                           "learned skill")]
+        out: List[Action] = []
+        while self._replay_i < len(steps):
+            st = steps[self._replay_i]
+            kind = ActionKind(st["kind"])
+            if kind in POINTER_KINDS:
+                if out:
+                    break               # verify pointer steps on a fresh screen
+                if not self._screen_matches(ctx, st):
+                    if self._replay_waits < self.max_verify_waits:
+                        self._replay_waits += 1     # maybe still loading: look again shortly
+                        return [Action(ActionKind.WAIT, {"seconds": 0.25}, VERIFY_WAIT)]
+                    self._handoff(ctx, "the screen looks different from last time")
+                    return None
+                self._replay_waits = 0
+                out.append(Action(kind, dict(st["params"]), "learned skill"))
+                self._replay_i += 1
+                break
+            out.append(Action(kind, dict(st["params"]), "learned skill"))
+            self._replay_i += 1
+        return out
+
     # ── deciding ──
     async def stream_step(self, ctx: PolicyContext) -> AsyncIterator[Action]:
         if not self._chosen and ctx.instruction_final:
-            if self.replay_skills and not ctx.history:
-                skill = self.experience.skills.find(ctx.instruction)
-                if skill is not None and skill.keyboard_only:
-                    self._replaying = skill.actions()
-                    self.skill_replays += 1
-                    self._chosen = True
-                    for a in self._replaying:
-                        yield a
-                    yield Action(ActionKind.DONE, {"summary": "replayed a learned skill"},
-                                 "learned skill")
-                    return
-                if skill is not None:
-                    self._hint = "; ".join(f"{s['kind']} {json.dumps(s['params'])}"
-                                           for s in skill.steps[:12])
-            self._choose(ctx.instruction)
+            self._chosen = True
+            if self.replay_skills and not ctx.history and self._start_replay(ctx):
+                pass
+            else:
+                self._choose(ctx.instruction)
         if self._replaying is not None:
-            return                       # replay in progress / finished: nothing to add
+            acts = self._replay_next(ctx)
+            if acts is not None:
+                for a in acts:
+                    yield a
+                return
+            self._choose(ctx.instruction)       # handed over: pick a model, carry on
+        if self._replayed_all:
+            return
         if not self._chosen:
             # instruction still arriving: let the fast model take safe first steps
             self._tier = "fast" if self.mode != "strong" else "strong"
@@ -190,10 +265,13 @@ class TieredPolicy(StreamingPolicy):
     # ── learning ──
     def task_finished(self, instruction: str, history: Sequence[ActionResult],
                       success: bool) -> None:
-        if self._replaying is not None:
-            if not success or any(r.status in (ResultStatus.FAILED, ResultStatus.BLOCKED)
-                                  for r in history):
+        if self._replayed_all:
+            if success and not any(r.status in (ResultStatus.FAILED, ResultStatus.BLOCKED)
+                                   for r in history):
+                self.experience.skills.record_success(instruction, history)
+            else:
                 self.experience.skills.record_failure(instruction)
+            self.experience.save()
             return
         needed = "strong" if (self._escalated or self._tier == "strong") else "fast"
         if self.mode != "auto" and needed == "strong" and not self._escalated:

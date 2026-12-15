@@ -142,6 +142,33 @@ class SyntheticFrameSource(FrameSource):
                      thumb_w=self.thumb_w, thumb_h=self.thumb_h)
 
 
+SIG_W, SIG_H = 16, 9
+
+
+def signature(thumb: bytes, w: int, h: int, sw: int = SIG_W, sh: int = SIG_H) -> bytes:
+    """A tiny screen fingerprint (block-averaged grayscale, sw*sh bytes)."""
+    out = bytearray(sw * sh)
+    for r in range(sh):
+        y0, y1 = r * h // sh, max((r + 1) * h // sh, r * h // sh + 1)
+        for c in range(sw):
+            x0, x1 = c * w // sw, max((c + 1) * w // sw, c * w // sw + 1)
+            total = n = 0
+            for y in range(y0, y1):
+                row = y * w
+                for x in range(x0, x1):
+                    total += thumb[row + x]
+                    n += 1
+            out[r * sw + c] = total // n if n else 0
+    return bytes(out)
+
+
+def signature_distance(a: bytes, b: bytes) -> float:
+    """Mean absolute difference (0-255) between two equal-size signatures."""
+    if not a or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
 def solid_thumb(value: int, w: int = THUMB_W, h: int = THUMB_H) -> bytes:
     return bytes([value & 0xFF]) * (w * h)
 

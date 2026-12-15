@@ -81,11 +81,32 @@ python live_agent.py --fast ollama:qwen2.5vl --strong claude-code:sonnet --voice
 - A per-task token budget (`--token-budget`, default 60k estimated input tokens) stops runaway tasks.
 - `/usage` and the end-of-session summary show estimated tokens per model.
 
+**Point and talk.** With `--camera` your webcam tracks your hand (MediaPipe's hand landmark
+model, ~13 ms a frame on CPU, downloaded once):
+- **Point** at something and say "click that" / "make this red": the model is told exactly
+  where you point. Real test with Claude Haiku: clicked the pointed-at button in 0.97 s.
+- **Open palm** pauses the agent at once.
+- **Pinch** clicks where you point (`--air-mouse`, off by default), through the same safety gate.
+- `--calibrate`: point at the 4 screen corners once; saved to `~/.software-brain/camera.json`.
+- Gestures never answer confirmation prompts; those stay on the keyboard.
+- `--voice` learns your room's background noise, so quiet rooms hear you from across the room
+  and a fan doesn't set it off.
+
 **It learns from experience (`~/.software-brain/experience.json`).** We can't retrain Claude or
-Gemini; their weights are closed. What it trains is *its own* small neural network (hashed
-words → ReLU hidden layer → which model to use), with backpropagation after every task, so
-over time easy tasks stop going to expensive models and hard ones go straight to strong ones.
-Clean runs are saved as replayable skills; a skill that stops working is forgotten.
+Gemini; their weights are closed. What it trains is its own:
+- **Model picker:** a neural network (hashed words → ReLU → which model), trained with
+  backpropagation and Adam after every task, rehearsing past examples so it doesn't forget,
+  and blended with built-in rules until it has enough history. On unseen phrasings: rules 92%,
+  network 92%, blend 95% (small test set). It decides in ~0.06 ms, so it adds no delay.
+  A deeper 2-layer option exists (`TierNet(hidden=(48, 24))`), but with little history it
+  generalised worse (74% vs 86%), so one layer is the default.
+- **Visual skills:** finished tasks are saved with a fingerprint of the screen before every
+  click. Next time they replay with **no AI call and no waiting**, each click only while the
+  screen still looks the same; if it doesn't, the AI takes over from that step, told what is
+  already done. Skills that stop working are forgotten.
+
+The delay you feel is the AI model thinking (~1–3 s per decision); the way this gets faster
+over time is by needing that model less: more instant commands and replayed skills.
 
 **What makes it fast**
 - **Overlap instead of turn-taking.** The screen is captured continuously; the model's
@@ -121,7 +142,7 @@ take screenshots and text, so here each decision is still one model request (abo
 second), and voice goes through speech-to-text first. The loop hides as much of that
 waiting as it can, but it is not the same thing.
 
-Tests: `tests/test_streaming_agent.py` (61 tests: synthetic screens, mocked model APIs,
+Tests: `tests/test_streaming_agent.py` (76 tests: synthetic screens, mocked model APIs,
 a fake `claude` CLI that speaks the real streaming protocol). Not yet tested: a real
 desktop with `--execute`, a real microphone, and models other than Claude Haiku.
 
