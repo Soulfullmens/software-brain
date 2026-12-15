@@ -35,12 +35,14 @@ import sys
 from typing import Optional
 
 import os
+import time
 
 from src.agent.streaming import (SYSTEM_PROMPT, Action, ActionKind, DesktopExecutor,
                                  DryRunExecutor, Experience, InstantPolicy, Rule, SafetyGate,
                                  ScriptedPolicy, StreamingAgentLoop, SyntheticFrameSource,
                                  TieredPolicy, make_model, solid_thumb)
 
+NOTES_PATH = ""             # set from --notes; where `note` actions are saved
 FAST_IMAGE_WIDTH = 1024     # cheap tier: smaller screenshots (~40% fewer image tokens)
 STRONG_IMAGE_WIDTH = 1366
 
@@ -145,12 +147,31 @@ class Session:
                 await h.close()
 
 
+def save_note(text: str) -> None:
+    """Show a learned point and append it to the notes file."""
+    text = text.strip()
+    if not text:
+        return
+    print(f"  📝 note: {text}")
+    if not NOTES_PATH:
+        return
+    try:
+        os.makedirs(os.path.dirname(NOTES_PATH), exist_ok=True)
+        with open(NOTES_PATH, "a", encoding="utf-8") as f:
+            f.write(f"- {time.strftime('%Y-%m-%d %H:%M')} {text}\n")
+    except OSError as e:
+        print(f"  (could not save note: {e})")
+
+
 def print_event(ev) -> None:
     t, d = ev.type.value, ev.data
     if t in ("frame", "instruction", "started", "finished"):
         return
     if t == "action_result":
         if d["kind"] == "done":
+            return
+        if d["kind"] == "note":
+            save_note(str(d["params"].get("text", "")))
             return
         status = d["status"]
         if status == "executed" and d.get("dry_run"):
@@ -193,6 +214,9 @@ async def main() -> int:
     ap.add_argument("--no-instant", action="store_true", help="send every command to a model")
     ap.add_argument("--token-budget", type=int, default=60000,
                     help="max estimated input tokens per task (0 = no limit)")
+    ap.add_argument("--notes", default=os.path.join(os.path.expanduser("~"),
+                                                    ".software-brain", "notes.md"),
+                    help="where things the agent learns (note actions) are saved ('' = off)")
     ap.add_argument("--memory", default=os.path.join(os.path.expanduser("~"),
                                                      ".software-brain", "experience.json"),
                     help="where learned routing + skills are stored ('' = don't learn)")
@@ -200,6 +224,8 @@ async def main() -> int:
     ap.add_argument("--max-actions", type=int, default=60, help="per task")
     ap.add_argument("--no-kernel", action="store_true", help="skip SecurityKernel (not advised)")
     args = ap.parse_args()
+    global NOTES_PATH
+    NOTES_PATH = args.notes
     fast_spec = args.fast or args.model
     strong_spec = args.strong or args.model or fast_spec
     if not fast_spec and not args.demo:

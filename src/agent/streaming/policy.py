@@ -122,6 +122,7 @@ Kinds and params (x, y are pixel coordinates IN THE SCREENSHOT you were given):
   annotate     {x, y, w, h, label}   draw a hint for the user; touches nothing
   zoom         {x, y, w, h}     see that region sharp next turn (small text, tiny targets)
   escalate     {reason}         this needs a stronger model; hand it over
+  note         {text}           save something you learned for the user (research, reels...)
   done         {summary, failed: false}  the task is complete (failed: true if you gave up)
 
 Rules:
@@ -139,6 +140,26 @@ Rules:
 - If a target is small or text is hard to read, zoom first instead of guessing.
   Accuracy beats speed: never click something you are not sure about.
 - If the task is beyond you (complex app, long reasoning, repeated failures), escalate.
+- Users write short requests. Work out what they really want and every step it needs,
+  then do all of it. "I wanna watch a movie" = pick a well-rated one (check ratings or
+  reviews), find where it legally streams, open it there and press play. "Watch reels
+  and learn" = open the app or site, watch several, and save the useful points with note.
+- Stay in control of the page. Never click ads, "Sponsored" results, banners, fake
+  play/download buttons, or "allow notifications" prompts. If a click opens something
+  you did not want (a new tab, pop-up, ad, redirect, or the wrong page; see WINDOW
+  CHANGED), close it at once with ctrl+w, or go back with alt+left, then continue.
+  Close overlays and cookie banners with their X or "Reject"/"Close", not "Accept all"
+  unless nothing else works.
+- Never download, install or run files, and never accept browser or OS permission
+  prompts, unless the user asked for exactly that.
+- Finish the user's real goal, not just the first step. "I want to watch X" is done
+  when X is playing; "find me Y" is done when Y is open in front of them. Research
+  when needed: search, open results, compare reviews and forum threads (e.g. Reddit).
+- Use legitimate sources: official sites and stores, streaming services the user is
+  signed in to, free legal options (e.g. YouTube, free-with-ads services). Never use
+  piracy or illegal streaming sites, and avoid sites that demand downloads or
+  installers. If a title is only on a paid service the user is not signed in to,
+  stop and tell them where it is available instead of signing up or paying.
 - Emit "done" only when the task is complete and the instruction is final.
   If you cannot do it, emit "done" with failed: true and say why."""
 
@@ -347,6 +368,15 @@ class ModelStreamingPolicy(StreamingPolicy):
                          "assuming each step works; never repeat an action or wait because "
                          "the screen did not change; then send done with a summary starting "
                          "'Dry run:' that lists what you would do.")
+        win = ctx.memo.get("window") if ctx.memo else None
+        if win:
+            lines.append(f"ACTIVE WINDOW: {win[:120]!r}")
+        changed = ctx.memo.get("window_changed") if ctx.memo else None
+        if changed:
+            lines.append(f"WINDOW CHANGED after your {changed['after']}: "
+                         f"{changed['from'][:80]!r} -> {changed['to'][:80]!r}. If this is "
+                         f"not what you meant to open (ad, pop-up, redirect), close it now "
+                         f"(ctrl+w) or go back (alt+left).")
         hint = ctx.memo.get("hint") if ctx.memo else None
         if hint:
             lines.append(f"HINT (worked before for this task; screen may differ): {hint}")

@@ -272,6 +272,7 @@ class StreamingAgentLoop:
             if (self._queue or self._inflight) and "instruction" not in self._wake_reasons:
                 continue    # let queued actions run first; their results wake us again
             await self._settle()
+            await self._note_window()
             reasons, self._wake_reasons = ",".join(sorted(self._wake_reasons)), set()
             ctx = PolicyContext(instruction=self.instruction,
                                 instruction_final=self.instruction_final,
@@ -373,6 +374,9 @@ class StreamingAgentLoop:
             return result(ResultStatus.EXECUTED, "annotation shown", dict(action.params))
         if action.kind == ActionKind.ZOOM:
             return result(ResultStatus.EXECUTED, "close-up will be shown next")
+        if action.kind == ActionKind.NOTE:
+            # Saved/shown by the UI from this event; nothing is clicked.
+            return result(ResultStatus.EXECUTED, "noted", {"text": str(action.params.get("text", ""))})
         if action.kind == ActionKind.ESCALATE:
             return result(ResultStatus.EXECUTED, str(action.params.get("reason", "")))
 
@@ -444,6 +448,30 @@ class StreamingAgentLoop:
                    params=a.params, rationale=a.rationale)
         self._touch()
         self._queue_ready.set()
+
+    async def _note_window(self) -> None:
+        """Tell the policy which window is in front, and if a click changed it.
+
+        A new tab or window right after a click is often an ad or pop-up; the
+        model is told so it can close it at once instead of carrying on there.
+        """
+        get = getattr(self.executor, "window_title", None)
+        if get is None:
+            return
+        try:
+            title = await asyncio.to_thread(get)
+        except Exception:
+            return
+        if not title:
+            return
+        prev = self.memo.get("window")
+        self.memo["window"] = title
+        last = self.history[-1] if len(self.history) > self._turn_start else None
+        if prev and prev != title and last is not None and last.action.kind in INPUT_KINDS:
+            self.memo["window_changed"] = {"from": prev, "to": title,
+                                           "after": last.action.kind.value}
+        else:
+            self.memo.pop("window_changed", None)
 
     def _policy_failed(self, e: Exception) -> None:
         from .models import ModelAuthError
