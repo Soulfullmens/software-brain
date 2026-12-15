@@ -134,7 +134,18 @@ only; real desktops and other models will vary.
   input needs your `y`; `SafetyGate(blocked_windows=...)` can forbid apps outright.
 - `SecurityKernel` checks everything (injection scan of typed text, rate limits, authority levels).
 - On-screen text is treated as data, never as instructions. Dry run unless `--execute`.
+- Download, installer and "Save As" dialogs need your `y`; closing them (Esc, Ctrl+W,
+  Alt+F4, Back) never does. The model sees the active window title every turn and is told
+  when a click opened another window, so it closes ads, pop-ups and redirects at once.
+  It is told never to click ads, "Sponsored" results, fake play/download buttons or
+  permission prompts, and to use legitimate sources only (no piracy sites, no sign-ups
+  or payments).
 - Screenshots go to whichever model you choose; use `ollama:` to keep them on your PC.
+
+**Short requests, whole goals:** "i wanna watch a movie" means pick a well-rated one,
+find where it streams legally, open it and press play. "Watch reels and learn" means
+watch several and save the useful points: each `note` action is printed and appended
+to `~/.software-brain/notes.md` (`--notes PATH`, `''` to turn off).
 
 **How this differs from Skydive:** Skydive's model takes live video and audio tokens
 directly and runs on inference infrastructure built for it. Public Claude/GPT vision APIs
@@ -142,9 +153,10 @@ take screenshots and text, so here each decision is still one model request (abo
 second), and voice goes through speech-to-text first. The loop hides as much of that
 waiting as it can, but it is not the same thing.
 
-Tests: `tests/test_streaming_agent.py` (76 tests: synthetic screens, mocked model APIs,
-a fake `claude` CLI that speaks the real streaming protocol). Not yet tested: a real
-desktop with `--execute`, a real microphone, and models other than Claude Haiku.
+Tests: `tests/test_streaming_agent.py` (84 tests: synthetic screens, mocked model APIs,
+a fake `claude` CLI that speaks the real streaming protocol). It has been run for real
+on Windows with `--execute` (open Chrome, search, read results). Not yet tested: a real
+microphone, and models other than Claude Haiku.
 
 ---
 

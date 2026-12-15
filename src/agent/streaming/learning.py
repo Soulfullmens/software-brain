@@ -251,7 +251,8 @@ class SkillMemory:
         steps = [r.action for r in history
                  if r.status == ResultStatus.EXECUTED
                  and r.action.kind not in (ActionKind.DONE, ActionKind.ANNOTATE,
-                                           ActionKind.ZOOM, ActionKind.ESCALATE)]
+                                           ActionKind.ZOOM, ActionKind.ESCALATE,
+                                           ActionKind.NOTE)]
         if not steps or len(steps) > self.max_steps:
             return None
         if any(r.status in (ResultStatus.BLOCKED, ResultStatus.FAILED) for r in history):

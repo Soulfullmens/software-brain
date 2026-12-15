@@ -1338,3 +1338,73 @@ class TestDryRunIsVisible:
         asyncio.run(make_loop(ModelStreamingPolicy(complete=complete)).run("x"))
         assert "DRY RUN" not in seen[0]
 
+
+class TestPageAwareness:
+    def _loop_with_titles(self, titles, replies):
+        prompts = []
+
+        async def complete(system, prompt, image):
+            prompts.append(prompt)
+            return replies.pop(0) if replies else '{"actions": [{"kind": "done", "params": {}}]}'
+
+        class TitledExecutor(DryRunExecutor):
+            def __init__(self):
+                super().__init__()
+                self.title = titles[0]
+
+            async def execute(self, action):
+                out = await super().execute(action)
+                if action.kind == ActionKind.CLICK:
+                    self.title = titles[1]       # the click opened something else
+                return out
+
+            def window_title(self):
+                return self.title
+
+        loop = make_loop(ModelStreamingPolicy(complete=complete), executor=TitledExecutor(),
+                         differ=FrameDiffer(keyframe_every=0.05))
+        return loop, prompts
+
+    def test_model_is_told_when_a_click_opens_another_window(self):
+        loop, prompts = self._loop_with_titles(
+            ["Tubi - Google Chrome", "WIN A PRIZE NOW - Google Chrome"],
+            ['{"actions": [{"kind": "click", "params": {"x": 5, "y": 5}}]}',
+             '{"actions": [{"kind": "key", "params": {"key": "ctrl+w"}}, '
+             '{"kind": "done", "params": {"summary": "closed the ad"}}]}'])
+        asyncio.run(loop.run("play alien on tubi"))
+        assert "ACTIVE WINDOW: 'Tubi - Google Chrome'" in prompts[0]
+        assert "WINDOW CHANGED after your click" in prompts[1]
+        assert "WIN A PRIZE NOW" in prompts[1] and "ctrl+w" in prompts[1]
+        assert [a.params for a in loop.executor.performed][-1] == {"key": "ctrl+w"}
+
+    def test_note_action_is_recorded_without_touching_input(self):
+        replies = ['{"actions": [{"kind": "note", "params": {"text": "spaced repetition works"}}, '
+                   '{"kind": "done", "params": {"summary": "watched"}}]}']
+
+        async def complete(system, prompt, image):
+            return replies.pop(0)
+
+        loop = make_loop(ModelStreamingPolicy(complete=complete))
+        asyncio.run(loop.run("watch reels and learn"))
+        notes = [e.data for e in loop.events if e.type == LoopEventType.ACTION_RESULT
+                 and e.data["kind"] == "note"]
+        assert notes and notes[0]["status"] == "executed"
+        assert loop.executor.performed == []
+
+
+class TestDownloadWindows:
+    def test_download_and_installer_dialogs_need_a_yes_but_web_pages_do_not(self):
+        from src.agent.streaming.safety import is_download_window
+        assert is_download_window("Save As")
+        assert is_download_window("FreeMovies_Setup.exe")
+        assert is_download_window("Install Tubi")
+        assert not is_download_window("How to setup Python - YouTube - Google Chrome")
+        assert not is_download_window("Instagram - Google Chrome")
+
+    def test_closing_a_download_dialog_is_always_allowed(self):
+        gate = SafetyGate(window_title=lambda: "Save As")
+        click = Action(ActionKind.CLICK, {"x": 1, "y": 1})
+        close = Action(ActionKind.KEY, {"key": "esc"})
+        assert gate.is_sensitive(click)
+        assert gate.is_sensitive(close) is None
+

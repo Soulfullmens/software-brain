@@ -141,7 +141,8 @@ class TieredPolicy(StreamingPolicy):
             return f"{last.action.kind.value} {last.status.value}"
         inputs = [r for r in history if r.status == ResultStatus.EXECUTED
                   and r.action.kind not in (ActionKind.WAIT, ActionKind.ZOOM,
-                                            ActionKind.ANNOTATE, ActionKind.DONE)]
+                                            ActionKind.ANNOTATE, ActionKind.DONE,
+                                            ActionKind.NOTE)]
         if len(inputs) >= self.fast_step_budget:
             return f"fast model used {len(inputs)} steps"
         sig = [json.dumps([r.action.kind.value, r.action.model_params or r.action.params],

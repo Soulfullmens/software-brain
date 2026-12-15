@@ -75,6 +75,7 @@ class ActionKind(str, Enum):
     ZOOM = "zoom"           # model asks for a close-up of a region next time
     ESCALATE = "escalate"   # model asks to hand the task to a stronger model
     DONE = "done"           # policy declares the task finished
+    NOTE = "note"           # save something learned for the user; never touches input
 
 
 # Kinds that drive the real mouse/keyboard and so must pass the safety gate.

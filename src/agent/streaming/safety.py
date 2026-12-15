@@ -28,7 +28,8 @@ CursorReader = Callable[[], Optional[Tuple[int, int]]]
 
 SENSITIVE_WORDS = re.compile(
     r"\b(send|submit|pay|payment|purchase|buy|checkout|order|delete|remove|"
-    r"publish|post|transfer|wire|confirm|sign|unsubscribe|format)\b", re.I)
+    r"publish|post|transfer|wire|confirm|sign|unsubscribe|format|"
+    r"download|install|allow notifications)\b", re.I)
 SENSITIVE_KEYS = {"enter", "return"}  # often the "submit" of a form
 
 # Windows where every input needs a yes: password managers, banking, wallets,
@@ -39,6 +40,29 @@ SENSITIVE_WINDOWS = re.compile(
     r"binance|windows security|user account control|bitlocker|registry editor|regedit|"
     r"group policy|firewall|anydesk|teamviewer|sign.?in to|log.?in to|2fa|authenticator)",
     re.I)
+
+# Download, installer and file dialogs: an ad or fake button may have opened one.
+# Browser windows are excluded: their titles are web page titles ("How to setup...").
+DOWNLOAD_WINDOWS = re.compile(
+    r"^(save as|save file|open|open file|downloads?|file download.*)$|"
+    r"\bsetup\b|\binstall(?:er|ing|ation)?\b|\.(?:exe|msi|apk|dmg|bat|scr)\b", re.I)
+BROWSER_TITLE = re.compile(r"(google chrome|microsoft.? edge|firefox|brave|opera|vivaldi|safari)\s*$",
+                           re.I)
+
+
+CLOSE_KEYS = {"esc", "escape", "ctrl+w", "alt+f4", "alt+left", "browserback"}
+
+
+def _is_close_key(action: Action) -> bool:
+    """Closing or going back is always allowed: it is how unwanted things get cut."""
+    return action.kind == ActionKind.KEY and \
+        str(action.params.get("key", "")).lower().replace(" ", "") in CLOSE_KEYS
+
+
+def is_download_window(title: str) -> bool:
+    t = (title or "").strip()
+    return bool(t) and not BROWSER_TITLE.search(t) and bool(DOWNLOAD_WINDOWS.search(t))
+
 
 _SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "a private key"),
@@ -165,6 +189,8 @@ class SafetyGate:
         title = self._title()
         if title and self.sensitive_windows and self.sensitive_windows.search(title):
             return f"sensitive window in focus: {title[:60]!r}"
+        if title and is_download_window(title) and not _is_close_key(action):
+            return f"download/installer window in focus: {title[:60]!r}"
         text = " ".join(str(v) for v in action.params.values())
         if action.kind == ActionKind.TYPE and SENSITIVE_WORDS.search(action.rationale or ""):
             return f"typing for a sensitive step: {action.rationale}"
