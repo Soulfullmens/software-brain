@@ -102,15 +102,17 @@ class Terminal:
 class Session:
     """Owns the models; lets the user switch them while the agent runs."""
 
-    def __init__(self, router: Optional[TieredPolicy], handles: dict):
+    def __init__(self, router: Optional[TieredPolicy], handles: dict, dry_run: bool = True):
         self.router = router
         self.handles = handles          # tier -> ModelHandle
+        self.dry_run = dry_run
 
     def build(self, tier: str, spec: str):
         old = self.handles.get(tier)
         h = make_model(spec)
         policy = h.policy(image_max_width=FAST_IMAGE_WIDTH if tier == "fast"
-                          else STRONG_IMAGE_WIDTH, name=f"{tier}:{spec}")
+                          else STRONG_IMAGE_WIDTH, name=f"{tier}:{spec}",
+                          dry_run=self.dry_run)
         self.handles[tier] = h
         return policy, old
 
@@ -150,7 +152,10 @@ def print_event(ev) -> None:
     if t == "action_result":
         if d["kind"] == "done":
             return
-        print(f"  [{d['status']:>9}] {d['kind']} {json.dumps(d['params'])} "
+        status = d["status"]
+        if status == "executed" and d.get("dry_run"):
+            status = "dry run"          # shown only: nothing was clicked or typed
+        print(f"  [{status:>9}] {d['kind']} {json.dumps(d['params'])} "
               f"({d['latency_ms']} ms) {d['detail'][:70]}")
     elif t == "planned":
         print(f"  plan: {d['kind']} {json.dumps(d['params'])}  # {d['rationale']}")
@@ -201,7 +206,7 @@ async def main() -> int:
         ap.error("pass --fast and --strong (or --model, or --demo)")
 
     router: Optional[TieredPolicy] = None
-    session = Session(None, {})
+    session = Session(None, {}, dry_run=not args.execute)
     if args.demo:
         policy = demo_policy()
         vision = False

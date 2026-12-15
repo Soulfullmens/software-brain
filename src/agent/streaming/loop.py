@@ -419,7 +419,8 @@ class StreamingAgentLoop:
         self.history.append(r)
         self._emit(LoopEventType.ACTION_RESULT, id=r.action.id, kind=r.action.kind.value,
                    params=r.action.params, status=r.status.value, detail=r.detail,
-                   latency_ms=round(r.latency_ms, 1))
+                   latency_ms=round(r.latency_ms, 1),
+                   dry_run=isinstance(r.output, dict) and bool(r.output.get("dry_run")))
         self._touch()
         self._poke("result")
 

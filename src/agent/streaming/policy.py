@@ -288,10 +288,13 @@ class ModelStreamingPolicy(StreamingPolicy):
                  stream: Optional[StreamFn] = None, max_actions: int = 3,
                  on_reset: Optional[Callable[[], Awaitable[None]]] = None,
                  image_max_width: int = 1280, zoom_max_width: int = 1024,
-                 name: str = "model"):
+                 name: str = "model", dry_run: bool = False):
         if complete is None and stream is None:
             raise ValueError("need complete= or stream=")
         self.pointer_ttl = 4.0          # seconds a pointing gesture stays relevant
+        # Dry run: actions are only printed, so the screen never changes.
+        # The model must know, or it waits for changes that never come.
+        self.dry_run = dry_run
         self.image_max_width = image_max_width
         self.zoom_max_width = zoom_max_width
         self.name = name
@@ -338,6 +341,12 @@ class ModelStreamingPolicy(StreamingPolicy):
             lines.append(f"USER IS POINTING AT ({px},{py}) in screenshot pixels "
                          f"(their {ptr.get('source', 'hand')}). Words like 'this', 'that', "
                          f"'here', 'there' refer to what is at that spot.")
+        if self.dry_run:
+            lines.append("DRY RUN: your actions are only shown to the user, NOT performed, "
+                         "so the screen will not change. Plan the whole task in one reply, "
+                         "assuming each step works; never repeat an action or wait because "
+                         "the screen did not change; then send done with a summary starting "
+                         "'Dry run:' that lists what you would do.")
         hint = ctx.memo.get("hint") if ctx.memo else None
         if hint:
             lines.append(f"HINT (worked before for this task; screen may differ): {hint}")
