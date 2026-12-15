@@ -1,6 +1,7 @@
+import os
 """Test the CrowdSimulator and write output to a file."""
 import sys, os
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__)))))
 
 from src.agent.intelligence.crowd_simulator import CrowdSimulator
 

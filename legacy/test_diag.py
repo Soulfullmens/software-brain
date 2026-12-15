@@ -1,6 +1,7 @@
+import os
 """Diagnostic: identify the 4 failing tests."""
 import sys, os, time, tempfile, shutil
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__))), "src"))
 
 fails = []
 

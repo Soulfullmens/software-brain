@@ -1,19 +1,104 @@
-# Software Brain — Autonomous AI Agent Platform
+<p align="center">
+  <img src="assets/banner.png" alt="Software Brain: an open-source AI agent that sees your screen and uses your computer for you" width="100%">
+</p>
 
-> An AI agent platform with multi-provider LLM routing, persistent memory, multi-agent orchestration, and a security layer. Built from scratch in Python.
+<p align="center">
+  <b>Tell it what you want. It sees your screen, thinks, and uses your computer for you.</b><br>
+  Open-source · any model (Claude, GPT, Gemini, local Ollama) · runs on your existing Claude subscription · you stay in control
+</p>
 
-[![Tests](https://github.com/Soulfullmens/software-brain/actions/workflows/tests.yml/badge.svg)](https://github.com/Soulfullmens/software-brain/actions/workflows/tests.yml)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)]()
+<p align="center">
+  <a href="https://github.com/Soulfullmens/software-brain/actions/workflows/tests.yml"><img src="https://github.com/Soulfullmens/software-brain/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-blue.svg" alt="Python 3.10+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-supported-informational" alt="Windows, macOS, Linux">
+  <a href="https://github.com/Soulfullmens/software-brain/stargazers"><img src="https://img.shields.io/github/stars/Soulfullmens/software-brain?style=social" alt="GitHub stars"></a>
+</p>
+
+<!-- DEMO: replace this comment with a 30–60 s screen recording, e.g.
+<p align="center"><img src="assets/demo.gif" alt="Software Brain finding and playing a free movie" width="100%"></p>
+-->
+
+```text
+# example session (illustrative)
+> i wanna watch a top rated horror movie, find one that's free and play it
+  plan: launch {"name": "chrome"}             # nothing open yet
+  plan: type  "highest rated horror movies free to stream"
+  plan: key   ctrl+w                          # a pop-up ad opened, closed it
+  plan: click (264, 176)                      # press play on Tubi
+  ✓ done: playing a top-rated horror movie on Tubi (free, legal)
+```
+
+## Why Software Brain?
+
+Most computer-use agents work in turns: take a screenshot, wait for the model, click, take another
+screenshot. Software Brain runs **watching, listening, thinking and acting at the same time**,
+so it starts working while you are still typing or talking, and it never pays for a model call
+when the screen hasn't changed.
+
+| | |
+|---|---|
+| 🧠 **Any brain** | Claude Code subscription, Claude/GPT/Gemini API keys, or **free and local** with Ollama. Cheap model for clicks, strong model for big tasks, switched automatically. |
+| ⚡ **Streaming loop** | Actions run the moment the model writes them. Simple commands (“open notepad”, “ctrl+s”) run instantly with **no AI call**. Repeated tasks replay from memory. |
+| 👀 **Live view** | An on-screen panel shows what it's doing and why; a red ring marks every click before it happens. |
+| 🛡️ **You stay in control** | Move your mouse and it stops. Send, pay, delete and submit wait for your `y`. Passwords, banking and download windows are guarded. Ads and pop-ups get closed, not clicked. |
+| 🎙️ **Voice & pointing** | Talk to it (`--voice`), or point at the screen with your webcam and say “click that” (`--camera`). |
+| 📚 **Learns once** | Remembers what you told it, what it learned and what worked, so it doesn't ask twice. Its own small neural network learns which model each task needs. |
+| 💼 **Real tasks** | Find and play a free movie, research a topic, take notes from videos, search jobs and tailor your resume in Word for each one (never inventing experience). |
+
+## Quick start (3 commands)
+
+```bash
+git clone https://github.com/Soulfullmens/software-brain.git && cd software-brain
+pip install httpx mss pillow pyautogui pyperclip
+python live_agent.py --model claude-code:haiku
+```
+
+- It starts in **dry run**: it shows what it *would* do and touches nothing. Add `--execute` when you trust it.
+- `claude-code:` uses the [Claude Code](https://claude.com/claude-code) CLI you're already logged into.
+  Prefer an API key? Use `anthropic:<model>`, `openai:<model>` or `gemini:<model>`. Want it free and offline? `ollama:qwen2.5vl`.
+- Extras: `pip install -e ".[live-voice]"` for voice, `".[live-camera]"` for hand pointing, `".[live-jobs]"` for resumes.
+
+Then just type what you want:
+
+```text
+open notepad and write a short thank-you note
+research the best free python courses and save notes
+apply for data analyst jobs for me          (with --resume path/to/Resume.docx)
+```
+
+## How it works
+
+```mermaid
+flowchart LR
+    S[Screen<br/>continuous capture] --> C{Changed?}
+    V[You<br/>typing / voice / pointing] --> M
+    C -- yes --> M[Model<br/>fast or strong tier]
+    M -- streamed actions --> G[Safety gate<br/>confirm · override · guards]
+    G --> A[Mouse & keyboard]
+    A --> S
+    K[(Memory<br/>skills · facts · lessons)] <--> M
+```
+
+## Roadmap & contributing
+
+- ✅ Streaming loop, any model, fast/strong tiers, live view, voice, pointing, memory, job helper
+- 🔜 Windows installer, demo videos, more instant commands, non-English typing, macOS polish
+- Ideas, bugs and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). If it helped you, a ⭐ helps others find it.
+
+> **Use responsibly.** It acts with your accounts on your computer. Start in dry run, watch the first runs,
+> and respect each site's terms (for example, LinkedIn forbids automated applying). If you use your Claude
+> subscription as the brain, check Anthropic's terms for automated use; the API-key and Ollama options work too.
 
 ---
+
+# Full documentation
 
 ## What Is Verified vs What Exists
 
 > **Important:** A file named `security_kernel.py` is not proof of enterprise-grade security. A file named `desktop.py` is not proof of safe desktop autonomy. This section tells you what has actually been tested.
 
-### Verified (37 tests passing)
+### Verified (134 tests passing in CI)
 
 - **Prompt injection detection** — 14 attack patterns blocked: `ignore previous instructions`, `you are now`, `bypass safety`, credential exfiltration, privilege escalation, system shutdown, disk format, role-playing attacks, and hidden instructions in scraped content. Case-insensitive. Returns clean for normal inputs.
 - **Filesystem jail** — Path traversal (`../../../etc/passwd`) blocked. Absolute paths outside workspace blocked. Nested traversal blocked. Snapshot + restore verified: write file, snapshot, agent modifies it, restore confirms original content.
@@ -178,7 +263,7 @@ take screenshots and text, so here each decision is still one model request (abo
 second), and voice goes through speech-to-text first. The loop hides as much of that
 waiting as it can, but it is not the same thing.
 
-Tests: `tests/test_streaming_agent.py` (84 tests: synthetic screens, mocked model APIs,
+Tests: `tests/test_streaming_agent.py` (97 tests: synthetic screens, mocked model APIs,
 a fake `claude` CLI that speaks the real streaming protocol). It has been run for real
 on Windows with `--execute` (open Chrome, search, read results). Not yet tested: a real
 microphone, and models other than Claude Haiku.
@@ -308,6 +393,7 @@ software-brain/
 │   │   │   ├── filesystem_jail.py  # Path traversal prevention + snapshots
 │   │   │   ├── operator_approval.py
 │   │   │   └── safety_governor.py
+│   │   ├── streaming/              # Live computer-use agent (loop, models, safety, overlay, memory)
 │   │   ├── tools/
 │   │   │   ├── desktop.py          # pyautogui wrapper
 │   │   │   ├── shell.py            # Shell execution (sandboxed)
@@ -328,7 +414,11 @@ software-brain/
 │   ├── test_security_kernel.py     # 19 tests — all passing
 │   ├── test_filesystem_jail.py     # 7 tests — all passing
 │   ├── test_shell_tool.py          # 7 tests — all passing
-│   └── test_llm_router.py          # 4 tests — all passing
+│   ├── test_llm_router.py          # 4 tests — all passing
+│   └── test_streaming_agent.py     # live agent: 97 tests — all passing
+├── live_agent.py                   # Live computer-use agent (start here)
+├── assets/                         # Banner and social preview images
+├── legacy/                         # Older demo and test scripts (not run in CI)
 ├── smart_agent_server.py           # Main API server
 ├── Dockerfile
 ├── docker-compose.yml
@@ -383,5 +473,5 @@ LLM router tries Claude first, then Gemini, then GPT-4, then Ollama. If all fail
 
 ## License
 
-MIT  
+[MIT](LICENSE)  
 Built by [Abdul Rahaman Khan](https://github.com/Soulfullmens)

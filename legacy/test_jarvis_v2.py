@@ -12,7 +12,7 @@ Tests:
 """
 import os, sys, time, unittest, tempfile, shutil, json
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__))))))
 
 from jarvis_v2.pattern_library import (
     PATTERNS, ErrorPattern, match_traceback, scan_code_for_risks,

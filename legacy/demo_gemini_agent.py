@@ -9,14 +9,14 @@ import os
 import time
 
 # Ensure src is in the path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__)))))
 
 from src.agent.autonomous_agent import AutonomousAgent
 from src.agent.llm_gemini import GeminiClient
 
 def load_env():
     """Manually parse .env to avoid adding python-dotenv dependency"""
-    env_path = os.path.join(os.path.dirname(__file__), ".env")
+    env_path = os.path.join(os.path.dirname(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__))), ".env")
     if not os.path.exists(env_path):
         return None
         

@@ -1,13 +1,13 @@
 [project]
 name = "software-brain"
 version = "1.0.0"
-description = "Autonomous AI Agent Platform with multi-provider LLM routing, persistent memory, and business automation"
+description = "An open-source AI agent that sees your screen and uses your computer for you: any model, live safety controls"
 readme = "README.md"
-license = {text = "Private - All Rights Reserved"}
+license = {text = "MIT"}
 authors = [
     {name = "Abdul Rahaman Khan", email = "mustafaidrishasan20@gmail.com"}
 ]
-keywords = ["ai", "agent", "llm", "automation", "uae", "chatbot", "fastapi"]
+keywords = ["ai-agent", "computer-use", "desktop-automation", "claude", "llm", "ollama", "automation"]
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.100.0",

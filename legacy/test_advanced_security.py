@@ -16,7 +16,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__))), "src"))
 
 from agent.security.network_policy import NetworkPolicyEngine, NetworkVerdict, PolicyMode
 from agent.security.inference_gateway import InferenceGateway, GatewayVerdict

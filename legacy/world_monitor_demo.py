@@ -6,7 +6,7 @@ import sys
 import os
 
 # Ensure src is in the path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__)))))
 
 from src.agent.tools.world_monitor import WorldMonitorTool
 
