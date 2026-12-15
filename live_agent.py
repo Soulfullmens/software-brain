@@ -41,6 +41,9 @@ from src.agent.streaming import (SYSTEM_PROMPT, Action, ActionKind, DesktopExecu
                                  DryRunExecutor, Experience, InstantPolicy, Rule, SafetyGate,
                                  ScriptedPolicy, StreamingAgentLoop, SyntheticFrameSource,
                                  TieredPolicy, make_model, solid_thumb)
+from src.agent.streaming.assistant import Assistant
+from src.agent.streaming.knowledge import Knowledge
+from src.agent.streaming.ownwindow import OwnTerminal, make_dpi_aware
 
 NOTES_PATH = ""             # set from --notes; where `note` actions are saved
 FAST_IMAGE_WIDTH = 1024     # cheap tier: smaller screenshots (~40% fewer image tokens)
@@ -63,7 +66,22 @@ class Terminal:
 
     def __init__(self, session=None):
         self.pending: Optional[asyncio.Future] = None
+        self.pending_text = False       # waiting for a typed answer, not y/N
         self.session = session          # Session, for /mode /fast /strong /usage
+
+    async def ask(self, question: str, timeout: float = 600) -> str:
+        """The agent asks you something only you know (answered once, remembered)."""
+        self.pending = asyncio.get_running_loop().create_future()
+        self.pending_text = True
+        print(f"\n  ❓ the agent asks: {question}\n    your answer (Enter to skip): ",
+              end="", flush=True)
+        try:
+            return await asyncio.wait_for(self.pending, timeout)
+        except asyncio.TimeoutError:
+            print("\n    (no answer; the agent will carry on without it)")
+            return ""
+        finally:
+            self.pending, self.pending_text = None, False
 
     async def confirm(self, action: Action, reason: str) -> bool:
         self.pending = asyncio.get_running_loop().create_future()
@@ -83,7 +101,8 @@ class Terminal:
                 return
             text = line.strip()
             if self.pending and not self.pending.done():
-                self.pending.set_result(text.lower() in ("y", "yes"))
+                self.pending.set_result(text if self.pending_text
+                                        else text.lower() in ("y", "yes"))
                 continue
             if text in ("/stop", "/quit", "/exit"):
                 loop.interrupt("user stopped")
@@ -192,6 +211,10 @@ def print_event(ev) -> None:
 
 
 async def main() -> int:
+    # Before anything else: this terminal is the window in front right now.
+    # Remember it so the agent never types or clicks in its own console.
+    make_dpi_aware()
+    own_terminal = OwnTerminal.capture()
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fast", help="cheap model for simple steps, e.g. claude-code:haiku")
@@ -211,12 +234,17 @@ async def main() -> int:
                     help="point at the 4 screen corners to calibrate pointing")
     ap.add_argument("--air-mouse", action="store_true",
                     help="with --camera: pinch to click where you point")
+    ap.add_argument("--no-show", action="store_true",
+                    help="don't show the live panel and click marker on screen")
     ap.add_argument("--no-instant", action="store_true", help="send every command to a model")
     ap.add_argument("--token-budget", type=int, default=60000,
                     help="max estimated input tokens per task (0 = no limit)")
     ap.add_argument("--notes", default=os.path.join(os.path.expanduser("~"),
                                                     ".software-brain", "notes.md"),
                     help="where things the agent learns (note actions) are saved ('' = off)")
+    ap.add_argument("--resume", help="your resume (.docx, .pdf or .txt); read once and remembered")
+    ap.add_argument("--advisor", help="model for ask_ai research questions, text only "
+                    "(default: the --strong model), e.g. claude-code:sonnet or gemini:gemini-flash-latest")
     ap.add_argument("--memory", default=os.path.join(os.path.expanduser("~"),
                                                      ".software-brain", "experience.json"),
                     help="where learned routing + skills are stored ('' = don't learn)")
@@ -264,14 +292,59 @@ async def main() -> int:
     if not args.no_kernel:
         from src.agent.security.security_kernel import SecurityKernel
         kernel = SecurityKernel()
-    gate = SafetyGate(kernel, window_title=getattr(executor, "window_title", None))
+    title_fn = getattr(executor, "window_title", None)
+    if not own_terminal.known and title_fn is not None:
+        own_terminal = OwnTerminal.capture(title_fn)
+    gate = SafetyGate(kernel, window_title=title_fn,
+                      own_terminal=own_terminal if own_terminal.known else None)
+
+    overlay = None
+    if not (args.no_screen or args.demo or args.no_show):
+        from src.agent.streaming.overlay import Overlay
+        overlay = Overlay()
+        if not overlay.start():
+            print("[live_agent] (live panel unavailable: tkinter or display missing)")
+            overlay = None
+
+    def on_event(ev) -> None:
+        print_event(ev)
+        if overlay is not None:
+            overlay.on_event(ev)
 
     term = Terminal(session)
+
+    # What the agent knows about you and has learned, kept in ~/.software-brain.
+    home = os.path.dirname(args.memory) if args.memory else \
+        os.path.join(os.path.expanduser("~"), ".software-brain")
+    knowledge = Knowledge.open(home)
+    if args.resume:
+        if knowledge.set_resume(args.resume):
+            print(f"[live_agent] resume loaded: {knowledge.resume_path} "
+                  f"({len(knowledge.resume_text)} characters)")
+        else:
+            print(f"[live_agent] could not read {args.resume!r} (for .docx: pip install "
+                  f"python-docx; for .pdf: pip install pypdf)")
+    advisor_handle = None
+    advisor_spec = args.advisor or strong_spec
+    if advisor_spec and not args.demo:
+        # Its own model handle: research questions must not mix into the
+        # agent's running conversation with the screen.
+        advisor_handle = make_model(advisor_spec, **({"warm_spare": False, "pool_size": 1}
+                                                     if advisor_spec.startswith("claude-code")
+                                                     else {}))
+    assistant = Assistant(knowledge, ask_user=term.ask,
+                          advisor=advisor_handle.complete if advisor_handle else None,
+                          dry_run=not args.execute)
     loop = StreamingAgentLoop(
         source, policy, executor=executor, gate=gate, confirm=term.confirm, fps=args.fps,
-        max_actions=args.max_actions, on_event=print_event,
+        max_actions=args.max_actions, on_event=on_event,
+        preview_delay=0.35 if overlay is not None else 0.0,
+        assistant=assistant,
         persistent=not args.once, max_seconds=3600 * 8 if not args.once else 900,
         idle_timeout=20)
+    if overlay is not None:
+        from src.agent.streaming.overlay import PROMPT_NOTE
+        loop.memo["overlay"] = PROMPT_NOTE      # in case capture exclusion isn't supported
 
     names = "demo" if args.demo else (fast_spec if fast_spec == strong_spec
                                       else f"fast={fast_spec} strong={strong_spec} mode={args.mode}")
@@ -318,7 +391,11 @@ async def main() -> int:
     finally:
         for t in background:
             t.cancel()
+        if overlay is not None:
+            overlay.close()
         await session.close()
+        if advisor_handle is not None:
+            await advisor_handle.close()
     if router is not None:
         summary["model_usage"] = router.usage()
     print(json.dumps(summary, indent=2))

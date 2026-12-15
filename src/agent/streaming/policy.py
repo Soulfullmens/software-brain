@@ -123,6 +123,11 @@ Kinds and params (x, y are pixel coordinates IN THE SCREENSHOT you were given):
   zoom         {x, y, w, h}     see that region sharp next turn (small text, tiny targets)
   escalate     {reason}         this needs a stronger model; hand it over
   note         {text}           save something you learned for the user (research, reels...)
+  ask_user     {question}       ask the user something only they know; the answer is remembered
+  ask_ai       {question}       ask an AI advisor a how-to question (text only, cheap); remembered
+  remember     {key, value}     save a lesson you worked out, for next time
+  prepare_resume {name}         copy the user's resume to a new file for one job and open it
+  log_application {company, role, url, status, resume}  record a job application
   done         {summary, failed: false}  the task is complete (failed: true if you gave up)
 
 Rules:
@@ -152,6 +157,23 @@ Rules:
   unless nothing else works.
 - Never download, install or run files, and never accept browser or OS permission
   prompts, unless the user asked for exactly that.
+- Research before guessing. On an unfamiliar site or task, first ask_ai one clear
+  question ("steps to apply for a job on Indeed?") instead of exploring by trial and
+  error: text is far cheaper than screenshots. Check LESSONS first; never ask_ai or
+  ask_user a question already answered there or in KNOWN FACTS.
+- Never guess facts about the user (contact details, experience, salary, visa,
+  notice period). Use KNOWN FACTS and the RESUME; if missing, ask_user once.
+- After working out something reusable (a site's steps, a fix that worked), save it
+  with remember so you never have to work it out again.
+- Job applications: skip anything in ALREADY APPLIED and postings that ask for money.
+  For each job, prepare_resume, then in Word use ctrl+h (Find and Replace) to match
+  the posting's keywords: reword and reorder ONLY what is really in the resume; never
+  add skills, titles, employers or years the user does not have. Save (ctrl+s), use
+  that file in the application, then log_application.
+- Sign-ups: you may create an account on a site the user asked you to use, with the
+  email from KNOWN FACTS. Never invent or type a password: use the browser's "Suggest
+  strong password", or ask_user to type it into the page themselves. You may open the
+  user's email in the browser to read a verification code. For CAPTCHAs, ask_user.
 - Finish the user's real goal, not just the first step. "I want to watch X" is done
   when X is playing; "find me Y" is done when Y is open in front of them. Research
   when needed: search, open results, compare reviews and forum threads (e.g. Reddit).
@@ -371,6 +393,21 @@ class ModelStreamingPolicy(StreamingPolicy):
         win = ctx.memo.get("window") if ctx.memo else None
         if win:
             lines.append(f"ACTIVE WINDOW: {win[:120]!r}")
+        if ctx.memo and ctx.memo.get("own_terminal"):
+            lines.append("THE WINDOW IN FRONT IS YOUR OWN CONTROL TERMINAL (where the user types "
+                         "to you). It is not the app to use: never type, press keys or click in "
+                         "it. Bring the right app forward first (launch it, alt+tab, or click "
+                         "it on the taskbar).")
+        note = ctx.memo.get("overlay") if ctx.memo else None
+        if note:
+            lines.append(note)
+        known = ctx.memo.get("knowledge") if ctx.memo else None
+        if known:
+            lines.append(known)
+        answers = ctx.memo.get("answers") if ctx.memo else None
+        if answers:
+            lines.append("ANSWERS YOU GOT FOR THIS TASK:\n" + "\n".join(
+                f"- Q: {x['q'][:160]}\n  A: {x['a'][:900]}" for x in answers))
         changed = ctx.memo.get("window_changed") if ctx.memo else None
         if changed:
             lines.append(f"WINDOW CHANGED after your {changed['after']}: "

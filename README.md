@@ -142,6 +142,31 @@ only; real desktops and other models will vary.
   or payments).
 - Screenshots go to whichever model you choose; use `ollama:` to keep them on your PC.
 
+**Learns once, never asks twice; researches before guessing** (`knowledge.py`, `assistant.py`):
+- `--resume PATH` (.docx/.pdf/.txt; `pip install -e ".[live-jobs]"`) is read once and used for
+  forms and tailoring. Anything else about you it needs, it asks once (`ask_user`) and
+  remembers in `~/.software-brain/knowledge.json`. Passwords and codes are never stored.
+- How-to questions go to a text-only advisor (`ask_ai`, `--advisor SPEC`, default the strong
+  model), much cheaper than learning by screenshots. Answers are saved as lessons and reused
+  with no new AI call; the agent can `remember` lessons of its own. Only the question is
+  sent to the advisor, never your resume or personal facts.
+- Jobs: `prepare_resume` copies your resume per job and opens it in Word (the original is
+  never changed). The agent rewords with Find and Replace, adding nothing you don't have.
+  `log_application` keeps `~/.software-brain/applications.csv`, and it never applies twice.
+  It may sign up on portals you asked for, using the browser's suggested password (never one
+  it makes up); CAPTCHAs go to you. The final Submit still needs your `y`.
+
+**See what it is doing:** with a real screen, a small panel in the bottom-right corner
+shows the task, the step it is doing right now and why, and anything waiting for your
+yes; a red ring marks the point it is about to click, a moment before it clicks.
+Both are click-through and never take focus, and on Windows 10 2004+ they are hidden
+from the agent's own screenshots. `--no-show` turns them off.
+
+**It never uses its own terminal:** the window you started it from is remembered at
+startup. The agent may not type, press keys or click in it (switching away with
+alt+tab is allowed), and the model is told when that window is in front, so its typing
+can never mix into your commands or answer its own safety questions.
+
 **Short requests, whole goals:** "i wanna watch a movie" means pick a well-rated one,
 find where it streams legally, open it and press play. "Watch reels and learn" means
 watch several and save the useful points: each `note` action is printed and appended

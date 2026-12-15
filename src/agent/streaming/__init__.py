@@ -20,7 +20,9 @@ from .loop import StreamingAgentLoop
 from .policy import (ModelStreamingPolicy, PolicyContext, Rule, ScriptedPolicy,
                      StreamingPolicy, anthropic_vision_complete, parse_actions,
                      router_complete)
+from .assistant import Assistant
 from .instant import InstantCommands, InstantPolicy
+from .knowledge import Knowledge
 from .learning import Experience, SkillMemory, TierNet
 from .gestures import Calibrator, GestureController, PointerMapper
 from .router import TieredPolicy
@@ -40,7 +42,7 @@ __all__ = [
     "StreamingPolicy", "anthropic_vision_complete", "parse_actions", "router_complete",
     "GateDecision", "HumanOverrideMonitor", "SafetyGate", "deny_all",
     "anthropic_complete", "command_complete", "is_vision", "make_complete",
-    "openai_compatible_complete", "InstantCommands", "InstantPolicy", "ClaudeCodeSession",
+    "openai_compatible_complete", "InstantCommands", "InstantPolicy", "Assistant", "Knowledge", "ClaudeCodeSession",
     "ModelHandle", "anthropic_stream", "image_mime", "make_model", "openai_compatible_stream",
     "IncrementalActionParser", "SYSTEM_PROMPT", "Experience", "SkillMemory", "TierNet",
     "TieredPolicy", "find_secret", "Calibrator", "GestureController", "PointerMapper", "FasterWhisperTranscriber", "Transcriber", "VoiceListener",

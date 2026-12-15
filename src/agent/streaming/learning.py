@@ -33,7 +33,7 @@ import zlib
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .events import Action, ActionKind, ActionResult, ResultStatus
+from .events import INFO_KINDS, Action, ActionKind, ActionResult, ResultStatus
 
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), ".software-brain")
 TIERS = ("fast", "strong")
@@ -250,9 +250,7 @@ class SkillMemory:
     def record_success(self, instruction: str, history: Sequence[ActionResult]) -> Optional[Skill]:
         steps = [r.action for r in history
                  if r.status == ResultStatus.EXECUTED
-                 and r.action.kind not in (ActionKind.DONE, ActionKind.ANNOTATE,
-                                           ActionKind.ZOOM, ActionKind.ESCALATE,
-                                           ActionKind.NOTE)]
+                 and r.action.kind not in INFO_KINDS]
         if not steps or len(steps) > self.max_steps:
             return None
         if any(r.status in (ResultStatus.BLOCKED, ResultStatus.FAILED) for r in history):

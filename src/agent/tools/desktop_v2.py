@@ -85,6 +85,9 @@ APP_WHITELIST = {
     "calculator": "calc.exe",
     "paint": "mspaint.exe",
     "wordpad": "wordpad.exe",
+    "word": "winword.exe",
+    "excel": "excel.exe",
+    "powerpoint": "powerpnt.exe",
     "snippingtool": "SnippingTool.exe",
     
     # Development
@@ -382,8 +385,12 @@ class DesktopToolV2:
         exe = APP_WHITELIST[name_lower]
         
         try:
+            # On Windows, `start` finds installed apps through the registry
+            # (App Paths), like the Run box, so apps not on PATH (chrome.exe,
+            # winword.exe) still open. exe comes from the whitelist, never input.
+            cmd = f'start "" {exe}' if os.name == 'nt' else exe
             subprocess.Popen(
-                exe, shell=True,
+                cmd, shell=True,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             return {"success": True, "launched": name, "executable": exe}

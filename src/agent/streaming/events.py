@@ -76,6 +76,12 @@ class ActionKind(str, Enum):
     ESCALATE = "escalate"   # model asks to hand the task to a stronger model
     DONE = "done"           # policy declares the task finished
     NOTE = "note"           # save something learned for the user; never touches input
+    # Helpers (assistant.py): ask, learn, files. None of them touches mouse/keyboard.
+    ASK_USER = "ask_user"
+    ASK_AI = "ask_ai"
+    REMEMBER = "remember"
+    PREPARE_RESUME = "prepare_resume"
+    LOG_APPLICATION = "log_application"
 
 
 # Kinds that drive the real mouse/keyboard and so must pass the safety gate.
@@ -130,6 +136,7 @@ class LoopEventType(str, Enum):
     INSTRUCTION = "instruction"
     PLANNED = "planned"
     CONFIRM_REQUIRED = "confirm_required"
+    ACTION_STARTED = "action_started"   # about to run: show the user what and where
     ACTION_RESULT = "action_result"
     HUMAN_OVERRIDE = "human_override"
     PAUSED = "paused"
@@ -145,3 +152,10 @@ class LoopEvent:
     type: LoopEventType
     data: Dict[str, Any] = field(default_factory=dict)
     ts: float = field(default_factory=time.time)
+
+
+# Actions that never touch mouse or keyboard and are not steps of a skill.
+INFO_KINDS = {ActionKind.DONE, ActionKind.ANNOTATE, ActionKind.ZOOM, ActionKind.ESCALATE,
+              ActionKind.NOTE, ActionKind.ASK_USER, ActionKind.ASK_AI, ActionKind.REMEMBER,
+              ActionKind.PREPARE_RESUME, ActionKind.LOG_APPLICATION}
+
