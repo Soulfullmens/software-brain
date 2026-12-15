@@ -1311,3 +1311,30 @@ class TestModelErrors:
         done = [e.data for e in loop.events if e.type == LoopEventType.TURN_DONE]
         assert done and done[0]["success"] is False
 
+
+class TestDryRunIsVisible:
+    def test_model_is_told_and_results_are_marked(self):
+        seen = []
+
+        async def complete(system, prompt, image):
+            seen.append(prompt)
+            return '{"actions": [{"kind": "key", "params": {"key": "enter"}}, ' \
+                   '{"kind": "done", "params": {"summary": "Dry run: would press enter"}}]}'
+
+        loop = make_loop(ModelStreamingPolicy(complete=complete, dry_run=True))
+        asyncio.run(loop.run("press enter"))
+        assert "DRY RUN" in seen[0]
+        results = [e.data for e in loop.events if e.type == LoopEventType.ACTION_RESULT
+                   and e.data["kind"] == "key"]
+        assert results and results[0]["dry_run"] is True
+
+    def test_real_runs_are_not_told_dry_run(self):
+        seen = []
+
+        async def complete(system, prompt, image):
+            seen.append(prompt)
+            return '{"actions": [{"kind": "done", "params": {"summary": "ok"}}]}'
+
+        asyncio.run(make_loop(ModelStreamingPolicy(complete=complete)).run("x"))
+        assert "DRY RUN" not in seen[0]
+
