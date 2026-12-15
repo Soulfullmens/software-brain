@@ -72,6 +72,10 @@ class StreamingAgentLoop:
         # After an input action, wait (at most this long) for a screen capture
         # taken after it, so the policy sees the effect of what it just did.
         self.settle_timeout = settle_timeout
+        # Give up on a task after this many model errors in a row, instead of
+        # retrying forever (e.g. the network is down).
+        self.max_policy_errors = 3
+        self._policy_errors = 0
 
         # state
         self.instruction = ""
@@ -296,7 +300,9 @@ class StreamingAgentLoop:
                         if not self.paused:
                             self._enqueue(a, seq)
             except Exception as e:
-                self._emit(LoopEventType.ERROR, task="policy", error=repr(e))
+                self._policy_failed(e)
+            else:
+                self._policy_errors = 0
             finally:
                 self._deciding = False
             self._policy_calls += 1
@@ -438,13 +444,30 @@ class StreamingAgentLoop:
         self._touch()
         self._queue_ready.set()
 
-    def _end_turn(self, summary: str, success: bool = True) -> None:
+    def _policy_failed(self, e: Exception) -> None:
+        from .models import ModelAuthError
+        self._policy_errors += 1
+        fatal = isinstance(e, ModelAuthError)
+        self._emit(LoopEventType.ERROR, task="policy",
+                   error=str(e) if fatal else repr(e), fatal=fatal)
+        if not fatal and self._policy_errors < self.max_policy_errors:
+            return
+        why = ("the model could not be reached (see the message above)" if fatal else
+               f"the model failed {self._policy_errors} times in a row; stopped this task")
+        self._policy_errors = 0
+        if self.persistent:
+            self._end_turn(why, success=False, learn=False)
+        else:
+            self._finish("model_error")
+
+    def _end_turn(self, summary: str, success: bool = True, learn: bool = True) -> None:
         self._turn_done = True
         self.turns += 1
         dropped = self._drop_queue("task finished")
         self._emit(LoopEventType.TURN_DONE, instruction=self.instruction,
-                   summary=summary, dropped=dropped)
-        self._task_finished(success)
+                   summary=summary, dropped=dropped, success=success)
+        if learn:       # a broken model connection says nothing about the task
+            self._task_finished(success)
 
     def _task_finished(self, success: bool) -> None:
         """Tell the policy how the task went, so it can learn from it."""

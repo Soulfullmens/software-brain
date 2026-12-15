@@ -551,6 +551,10 @@ for line in sys.stdin:
         reply = '{"actions": [{"kind": "done", "params": {"summary": "t%d"}}]}' % turn
     else:
         reply = '{"actions": [{"kind": "click", "params": {"x": %d, "y": 5}}]}' % (100 if has_image else 1)
+    if os.environ.get("FAKE_CLAUDE_AUTH_FAIL"):
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                          "result": "Failed to authenticate. API Error: 401 OAuth access token is invalid."}), flush=True)
+        continue
     for i in range(0, len(reply), 7):
         ev = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply[i:i+7]}}
         print(json.dumps({"type": "stream_event", "event": ev}), flush=True)
@@ -1260,3 +1264,50 @@ class TestVisualSkills:
         assert not [a for a in loop.executor.performed if a.kind == ActionKind.CLICK]
         assert log and "Replay stopped because the screen looks different" in log[0]["user"]
         assert router.usage()["skill_handoffs"] == 1
+
+
+class TestModelErrors:
+    def test_expired_claude_code_login_stops_the_task_with_a_clear_message(
+            self, tmp_path, monkeypatch):
+        exe, log = _fake_claude(tmp_path, monkeypatch)
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_FAIL", "1")
+        model = make_model("claude-code:haiku", executable=exe, warm_spare=False)
+        loop = make_loop(model.policy())
+
+        async def main():
+            try:
+                return await asyncio.wait_for(loop.run("open chrome"), 20)
+            finally:
+                await model.close()
+
+        summary = asyncio.run(main())
+        assert summary["status"] == "model_error"            # stopped, not retried forever
+        errors = [e.data for e in loop.events if e.type == LoopEventType.ERROR]
+        assert len(errors) == 1 and errors[0]["fatal"]
+        assert "/login" in errors[0]["error"]
+        assert loop.executor.performed == []
+
+    def test_persistent_session_ends_the_task_and_waits_for_the_next(self):
+        calls = []
+
+        class Broken(ScriptedPolicy):
+            async def step(self, ctx):
+                calls.append(ctx)
+                raise RuntimeError("network down")
+
+        loop = make_loop(Broken([]), persistent=True, max_seconds=3,
+                         differ=FrameDiffer(keyframe_every=0.05))   # screen refreshes like a real one
+        loop.feed("do something", final=True)
+
+        async def main():
+            async def stop_later():
+                await asyncio.sleep(1.5)
+                loop.interrupt("test")
+            asyncio.ensure_future(stop_later())
+            return await loop.run()
+
+        asyncio.run(main())
+        assert len(calls) == loop.max_policy_errors          # gave up after 3, no endless retry
+        done = [e.data for e in loop.events if e.type == LoopEventType.TURN_DONE]
+        assert done and done[0]["success"] is False
+
