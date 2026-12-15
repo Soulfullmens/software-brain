@@ -87,9 +87,9 @@ desktop.ini
 # ============================================================
 # NODE / VSCODE EXTENSION
 # ============================================================
-jarvis-vscode/node_modules/
-jarvis-vscode/out/
-jarvis-vscode/.vscodeignore
+legacy/jarvis-vscode/node_modules/
+legacy/jarvis-vscode/out/
+legacy/jarvis-vscode/.vscodeignore
 node_modules/
 
 # ============================================================
@@ -100,9 +100,9 @@ node_modules/
 # ============================================================
 # LARGE EXPERIMENTAL / CALIBRATION DIRECTORIES
 # ============================================================
-phase_p_mvp/calibration_repos/
-phase_p_mvp/__pycache__/
-phase_p_mvp/index/
+legacy/phase_p_mvp/calibration_repos/
+legacy/phase_p_mvp/__pycache__/
+legacy/phase_p_mvp/index/
 
 # ============================================================
 # LARGE / BINARY FILES

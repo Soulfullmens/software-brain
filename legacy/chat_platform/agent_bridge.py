@@ -11,7 +11,7 @@ import sys
 import os
 import traceback
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from src.agent.intelligence.react_loop import ReACTLoop, ToolDefinition
 

@@ -1,7 +1,7 @@
 """Quick audit script — verifies all modules import cleanly."""
 import sys, importlib, os, traceback
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 modules = [
     'src.agent.security.network_policy',
@@ -58,7 +58,7 @@ print("\n" + "=" * 60)
 print(" CHAT PLATFORM FILE CHECK")
 print("=" * 60)
 for f in chat_files:
-    full = os.path.join(os.path.dirname(os.path.dirname(__file__)), f)
+    full = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), f)
     if os.path.exists(full):
         sz = os.path.getsize(full)
         print(f"  OK   {f} ({sz} bytes)")

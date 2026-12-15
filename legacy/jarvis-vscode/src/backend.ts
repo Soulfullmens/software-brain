@@ -47,7 +47,7 @@ export class JarvisBackend {
             );
         } else {
             // Fallback: look relative to extension
-            this.serverPath = path.join(extensionPath, '..', 'jarvis_v2', 'jarvis_server.py');
+            this.serverPath = path.join(extensionPath, '..', '..', 'jarvis_v2', 'jarvis_server.py');
         }
         this.outputChannel = outputChannel;
     }
