@@ -6,7 +6,7 @@ title = "Software Brain — Gitleaks Config"
 [extend]
 useDefault = true
 
-[[allowlists]]
+[allowlist]
 description = "Allowlist test fixtures that are intentionally fake"
 paths = [
     "test_advanced_security.py",
@@ -15,4 +15,6 @@ regexes = [
     # Our test file uses obviously fake keys to test the masking feature
     # Pattern: FAKE-TEST-KEY-* (no real prefix like sk-, gsk-, etc.)
     "FAKE-TEST-KEY-[a-z0-9]+",
+    # Fake AWS-style key used to test that typing a secret needs confirmation
+    "AKIAABCDEFGHIJKLMNOP",
 ]
