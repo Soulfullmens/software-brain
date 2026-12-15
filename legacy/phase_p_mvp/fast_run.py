@@ -9,7 +9,7 @@ import time
 import requests
 from pathlib import Path
 
-SRC = Path(__file__).parent.parent / "src"
+SRC = Path(__file__).parent.parent.parent / "src"
 OLLAMA_URL = "http://localhost:11434/api/generate"
 
 # --- TIER CLASSIFICATION (from static analysis) ---

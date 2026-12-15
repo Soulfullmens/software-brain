@@ -9,7 +9,7 @@ import os
 import json
 
 # Add parent src/ to path for agent imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
 
 SYSTEM_PROMPT = """You are a world-class real-time interpreter and translator. You are part of a live video call subtitle system.
 

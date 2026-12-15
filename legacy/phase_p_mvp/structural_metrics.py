@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Set, Optional
 
 # Default source root for analysis (can be overridden)
-DEFAULT_SRC = Path(__file__).parent.parent / "src"
+DEFAULT_SRC = Path(__file__).parent.parent.parent / "src"
 
 
 # =============================================================================
