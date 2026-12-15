@@ -1,26 +1,30 @@
 """
-live_agent.py — let any AI model operate your computer.
+live_agent.py — let AI models operate your computer, cheaply and safely.
 
 Start a session, then type (or say) what you want done, one command after
 another. Dry run by default: actions are printed, nothing touches your PC.
 
-    python live_agent.py --model claude-code:haiku                 # your Claude subscription
-    python live_agent.py --model claude-code:haiku --execute --voice
-    python live_agent.py --model anthropic:claude-sonnet-5-5       # API key instead
-    python live_agent.py --model openai:gpt-5 --execute
-    python live_agent.py --model ollama:qwen2.5vl --execute        # local model, no key
-    python live_agent.py --model claude-code --once "open notepad and write a haiku"
+    # cheap model for simple steps, strong model for hard tasks (auto-switching)
+    python live_agent.py --fast claude-code:haiku --strong claude-code:opus
+    python live_agent.py --fast gemini:gemini-flash-latest --strong anthropic:claude-opus-5-5 --execute
+    python live_agent.py --fast ollama:qwen2.5vl --strong claude-code:sonnet --voice --execute
+    python live_agent.py --model claude-code:haiku          # one model for everything
 
-Models: claude-code[:model] (the `claude` CLI, logged in with your subscription),
-anthropic:, openai:, gemini:, ollama:, compat: (OPENAI_BASE_URL), cmd: (any CLI).
-For speed use a fast model (claude-code:haiku). Simple commands ("open notepad",
-"press ctrl+s", "undo", "scroll down") run instantly with no model call.
+Models: claude-code[:haiku|sonnet|opus] (your Claude subscription via the `claude`
+CLI), anthropic:, openai:, gemini:, ollama:, compat: (OPENAI_BASE_URL), cmd:.
+
+How it saves tokens: simple commands ("open notepad", "press ctrl+s", "undo") and
+remembered skills run with no model call; most steps go to the cheap model with a
+smaller screenshot; it zooms only when it needs detail; the strong model is used
+only when the task needs it. It learns from every task which model was needed.
 
 While it runs:
-  type a command   give it a new task (also takes control back after a pause)
-  /pause /resume   hold or continue      /stop    end the session
-  y / n            answer a confirmation for a sensitive step (send, pay, delete...)
-  move the mouse   pauses the agent at once; slam it into a corner = hard stop
+  type a command        give it a new task (also takes control back after a pause)
+  /mode auto|fast|strong   pick models automatically, or pin one
+  /fast <spec>  /strong <spec>   swap a model, e.g. /fast gemini:gemini-flash-latest
+  /usage                tokens used so far     /pause /resume /stop
+  y / n                 answer a confirmation for a sensitive step
+  move the mouse        pauses the agent at once; slam it into a corner = hard stop
 """
 import argparse
 import asyncio
@@ -28,10 +32,15 @@ import json
 import sys
 from typing import Optional
 
+import os
+
 from src.agent.streaming import (SYSTEM_PROMPT, Action, ActionKind, DesktopExecutor,
-                                 DryRunExecutor, InstantPolicy, Rule, SafetyGate,
+                                 DryRunExecutor, Experience, InstantPolicy, Rule, SafetyGate,
                                  ScriptedPolicy, StreamingAgentLoop, SyntheticFrameSource,
-                                 make_model, solid_thumb)
+                                 TieredPolicy, make_model, solid_thumb)
+
+FAST_IMAGE_WIDTH = 1024     # cheap tier: smaller screenshots (~40% fewer image tokens)
+STRONG_IMAGE_WIDTH = 1366
 
 
 def demo_policy() -> ScriptedPolicy:
@@ -46,10 +55,11 @@ def demo_policy() -> ScriptedPolicy:
 
 
 class Terminal:
-    """One stdin reader for both commands and y/N confirmations."""
+    """One stdin reader for commands, model switching and y/N confirmations."""
 
-    def __init__(self):
+    def __init__(self, session=None):
         self.pending: Optional[asyncio.Future] = None
+        self.session = session          # Session, for /mode /fast /strong /usage
 
     async def confirm(self, action: Action, reason: str) -> bool:
         self.pending = asyncio.get_running_loop().create_future()
@@ -74,12 +84,61 @@ class Terminal:
             if text in ("/stop", "/quit", "/exit"):
                 loop.interrupt("user stopped")
                 return
-            if text == "/pause":
-                loop.pause("user")
-            elif text == "/resume":
-                loop.resume()
-            elif text:
-                loop.feed(text, final=True)
+            try:
+                if text == "/pause":
+                    loop.pause("user")
+                elif text == "/resume":
+                    loop.resume()
+                elif text.startswith("/") and self.session is not None:
+                    print(await self.session.command(text))
+                elif text:
+                    loop.feed(text, final=True)
+            except Exception as e:
+                print(f"  ** {e}")
+
+
+class Session:
+    """Owns the models; lets the user switch them while the agent runs."""
+
+    def __init__(self, router: Optional[TieredPolicy], handles: dict):
+        self.router = router
+        self.handles = handles          # tier -> ModelHandle
+
+    def build(self, tier: str, spec: str):
+        old = self.handles.get(tier)
+        h = make_model(spec)
+        policy = h.policy(image_max_width=FAST_IMAGE_WIDTH if tier == "fast"
+                          else STRONG_IMAGE_WIDTH, name=f"{tier}:{spec}")
+        self.handles[tier] = h
+        return policy, old
+
+    async def command(self, text: str) -> str:
+        cmd, _, arg = text.partition(" ")
+        arg = arg.strip()
+        if self.router is None:
+            return "  (no models in demo mode)"
+        if cmd == "/mode":
+            self.router.set_mode(arg or "auto")
+            return f"  mode: {self.router.mode}"
+        if cmd in ("/fast", "/strong"):
+            tier = cmd[1:]
+            if not arg:
+                return f"  {tier}: {self.handles[tier].spec}"
+            policy, old = self.build(tier, arg)
+            self.router.set_model(tier, policy)
+            if old is not None and old is not self.handles.get("fast" if tier == "strong" else "strong"):
+                await old.close()
+            return f"  {tier} model is now {arg}"
+        if cmd == "/usage":
+            return "  " + json.dumps(self.router.usage())
+        return "  commands: /mode auto|fast|strong, /fast <spec>, /strong <spec>, /usage"
+
+    async def close(self) -> None:
+        seen = set()
+        for h in self.handles.values():
+            if id(h) not in seen:
+                seen.add(id(h))
+                await h.close()
 
 
 def print_event(ev) -> None:
@@ -104,53 +163,82 @@ def print_event(ev) -> None:
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", help="provider:model, e.g. anthropic:claude-sonnet-5-5")
+    ap.add_argument("--fast", help="cheap model for simple steps, e.g. claude-code:haiku")
+    ap.add_argument("--strong", help="strong model for hard tasks, e.g. claude-code:opus")
+    ap.add_argument("--model", help="one model for everything (same as --fast X --strong X)")
+    ap.add_argument("--mode", default="auto", choices=TieredPolicy.MODES)
     ap.add_argument("--demo", action="store_true", help="no model: scripted offline demo")
     ap.add_argument("--execute", action="store_true", help="really move the mouse / type")
     ap.add_argument("--no-screen", action="store_true", help="don't capture the real screen")
     ap.add_argument("--once", metavar="TASK", help="run one task and exit")
     ap.add_argument("--voice", action="store_true", help="talk to it (faster-whisper + mic)")
     ap.add_argument("--whisper-model", default="base.en")
-    ap.add_argument("--image-width", type=int, default=1280,
-                    help="screenshot width sent to the model (smaller = faster)")
-    ap.add_argument("--no-instant", action="store_true", help="send every command to the model")
+    ap.add_argument("--no-instant", action="store_true", help="send every command to a model")
+    ap.add_argument("--token-budget", type=int, default=60000,
+                    help="max estimated input tokens per task (0 = no limit)")
+    ap.add_argument("--memory", default=os.path.join(os.path.expanduser("~"),
+                                                     ".software-brain", "experience.json"),
+                    help="where learned routing + skills are stored ('' = don't learn)")
     ap.add_argument("--fps", type=float, default=8)
     ap.add_argument("--max-actions", type=int, default=60, help="per task")
     ap.add_argument("--no-kernel", action="store_true", help="skip SecurityKernel (not advised)")
     args = ap.parse_args()
-    if not args.model and not args.demo:
-        ap.error("pass --model provider:model (or --demo)")
+    fast_spec = args.fast or args.model
+    strong_spec = args.strong or args.model or fast_spec
+    if not fast_spec and not args.demo:
+        ap.error("pass --fast and --strong (or --model, or --demo)")
 
-    model = None if args.demo else make_model(args.model)
+    router: Optional[TieredPolicy] = None
+    session = Session(None, {})
+    if args.demo:
+        policy = demo_policy()
+        vision = False
+    else:
+        fast_policy, _ = session.build("fast", fast_spec)
+        if strong_spec == fast_spec:
+            session.handles["strong"] = session.handles["fast"]
+            strong_policy = fast_policy
+        else:
+            strong_policy, _ = session.build("strong", strong_spec)
+        experience = Experience(args.memory or None)
+        router = TieredPolicy(fast_policy, strong_policy, experience=experience, mode=args.mode,
+                              token_budget=args.token_budget or None,
+                              on_switch=lambda tier, why: print(f"  ⇄ using {tier} model ({why})"))
+        session.router = router
+        policy = router
+        vision = session.handles["fast"].vision or session.handles["strong"].vision
+    if not args.no_instant:
+        policy = InstantPolicy(policy)
+
     if args.no_screen or args.demo:
         source = SyntheticFrameSource([solid_thumb(30)])
     else:
         from src.agent.streaming import ScreenFrameSource
-        source = ScreenFrameSource(encode_full=model.vision, full_max_width=args.image_width)
+        source = ScreenFrameSource(encode_full=vision, full_max_width=STRONG_IMAGE_WIDTH)
 
-    policy = demo_policy() if model is None else model.policy()
-    if not args.no_instant:
-        policy = InstantPolicy(policy)
+    executor = DesktopExecutor() if args.execute else DryRunExecutor()
     kernel = None
     if not args.no_kernel:
         from src.agent.security.security_kernel import SecurityKernel
         kernel = SecurityKernel()
+    gate = SafetyGate(kernel, window_title=getattr(executor, "window_title", None))
 
-    term = Terminal()
+    term = Terminal(session)
     loop = StreamingAgentLoop(
-        source, policy,
-        executor=DesktopExecutor() if args.execute else DryRunExecutor(),
-        gate=SafetyGate(kernel), confirm=term.confirm, fps=args.fps,
+        source, policy, executor=executor, gate=gate, confirm=term.confirm, fps=args.fps,
         max_actions=args.max_actions, on_event=print_event,
         persistent=not args.once, max_seconds=3600 * 8 if not args.once else 900,
         idle_timeout=20)
 
-    print(f"[live_agent] {args.model or 'demo'} · "
+    names = "demo" if args.demo else (fast_spec if fast_spec == strong_spec
+                                      else f"fast={fast_spec} strong={strong_spec} mode={args.mode}")
+    print(f"[live_agent] {names} · "
           f"{'EXECUTING on this computer' if args.execute else 'dry run (add --execute to act)'}")
     background = []
-    if model is not None and model.session is not None:
-        print("[live_agent] starting Claude Code…")
-        await model.session.warm_up(SYSTEM_PROMPT)    # first command then answers at once
+    for h in {id(h): h for h in session.handles.values()}.values():
+        if h.session is not None:
+            print(f"[live_agent] starting Claude Code ({h.spec})…")
+            await h.session.warm_up(SYSTEM_PROMPT)
     if args.voice:
         from src.agent.streaming.voice import FasterWhisperTranscriber, VoiceListener, run_microphone
         print(f"[live_agent] loading speech model {args.whisper_model}…")
@@ -167,8 +255,9 @@ async def main() -> int:
     finally:
         for t in background:
             t.cancel()
-        if model is not None:
-            await model.close()
+        await session.close()
+    if router is not None:
+        summary["model_usage"] = router.usage()
     print(json.dumps(summary, indent=2))
     return 0
 

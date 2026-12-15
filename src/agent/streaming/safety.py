@@ -18,7 +18,7 @@ import asyncio
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple  # noqa: F401
 
 from .events import Action, ActionKind, INPUT_KINDS
 
@@ -30,6 +30,54 @@ SENSITIVE_WORDS = re.compile(
     r"\b(send|submit|pay|payment|purchase|buy|checkout|order|delete|remove|"
     r"publish|post|transfer|wire|confirm|sign|unsubscribe|format)\b", re.I)
 SENSITIVE_KEYS = {"enter", "return"}  # often the "submit" of a form
+
+# Windows where every input needs a yes: password managers, banking, wallets,
+# system security settings, remote admin.
+SENSITIVE_WINDOWS = re.compile(
+    r"(password|passwort|1password|bitwarden|lastpass|keepass|dashlane|keychain|"
+    r"credential manager|\bbank|banking|paypal|stripe dashboard|wallet|metamask|coinbase|"
+    r"binance|windows security|user account control|bitlocker|registry editor|regedit|"
+    r"group policy|firewall|anydesk|teamviewer|sign.?in to|log.?in to|2fa|authenticator)",
+    re.I)
+
+_SECRET_PATTERNS = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "a private key"),
+    (re.compile(r"\b(sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,})"), "an API key"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "an AWS access key"),
+    (re.compile(r"\b(ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}"), "a GitHub token"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "a Slack token"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "a Google API key"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), "a login token"),
+]
+
+
+def _luhn(digits: str) -> bool:
+    total, alt = 0, False
+    for d in reversed(digits):
+        n = int(d)
+        if alt:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+        alt = not alt
+    return total % 10 == 0
+
+
+def find_secret(text: str) -> Optional[str]:
+    """Name the kind of secret in ``text`` if it looks like one, else None."""
+    for pat, what in _SECRET_PATTERNS:
+        if pat.search(text):
+            return what
+    for m in re.finditer(r"(?:\d[ -]?){13,19}", text):
+        digits = re.sub(r"\D", "", m.group(0))
+        if 13 <= len(digits) <= 19 and _luhn(digits):
+            return "a payment card number"
+    for tok in re.findall(r"[A-Za-z0-9+/_=-]{32,}", text):
+        kinds = sum(bool(re.search(p, tok)) for p in (r"[a-z]", r"[A-Z]", r"\d"))
+        if kinds == 3:
+            return "a long random secret"
+    return None
 
 
 async def deny_all(action: Action, reason: str) -> bool:
@@ -95,14 +143,28 @@ KERNEL_COMMAND = {
 
 class SafetyGate:
     def __init__(self, kernel: Any = None, tool_name: str = "desktop_control",
-                 extra_sensitive: Optional[re.Pattern] = None):
+                 extra_sensitive: Optional[re.Pattern] = None,
+                 window_title: Optional[Callable[[], Optional[str]]] = None,
+                 sensitive_windows: Optional[re.Pattern] = SENSITIVE_WINDOWS,
+                 blocked_windows: Optional[re.Pattern] = None):
         self.kernel = kernel
         self.tool_name = tool_name
         self.extra_sensitive = extra_sensitive
+        # window_title() -> title of the focused window, if the platform can tell
+        self.window_title = window_title
+        self.sensitive_windows = sensitive_windows
+        self.blocked_windows = blocked_windows
 
     def is_sensitive(self, action: Action, instruction: str = "") -> Optional[str]:
         if action.sensitive:
             return "policy marked this action as sensitive"
+        if action.kind == ActionKind.TYPE:
+            secret = find_secret(str(action.params.get("text", "")))
+            if secret:
+                return f"about to type what looks like {secret}"
+        title = self._title()
+        if title and self.sensitive_windows and self.sensitive_windows.search(title):
+            return f"sensitive window in focus: {title[:60]!r}"
         text = " ".join(str(v) for v in action.params.values())
         if action.kind == ActionKind.TYPE and SENSITIVE_WORDS.search(action.rationale or ""):
             return f"typing for a sensitive step: {action.rationale}"
@@ -119,9 +181,21 @@ class SafetyGate:
             return "matches configured sensitive pattern"
         return None
 
+    def _title(self) -> Optional[str]:
+        if not self.window_title:
+            return None
+        try:
+            return self.window_title()
+        except Exception:
+            return None
+
     async def check(self, action: Action, instruction: str = "") -> GateDecision:
         if action.kind not in INPUT_KINDS:
             return GateDecision(True, reason="non-input action")
+        title = self._title()
+        if title and self.blocked_windows and self.blocked_windows.search(title):
+            return GateDecision(False, reason=f"agent may not act in {title[:60]!r}",
+                                verdict="block")
 
         if self.kernel is not None:
             command = KERNEL_COMMAND[action.kind]

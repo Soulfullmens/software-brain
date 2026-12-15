@@ -40,6 +40,10 @@ class Frame:
     # policy scales them back to screen coordinates (width x height).
     image_w: int = 0
     image_h: int = 0
+    # Optional renderer: render(region, max_width) -> (jpeg, w, h), where region
+    # is (x, y, w, h) in screen pixels or None for the whole screen. Lets a
+    # policy ask for a smaller screenshot or a sharp close-up on demand.
+    render: Optional[Any] = None
     changed_ratio: float = 1.0
     # Dirty regions in screen coordinates: (x, y, w, h)
     dirty: List[Tuple[int, int, int, int]] = field(default_factory=list)
@@ -68,6 +72,8 @@ class ActionKind(str, Enum):
     MOVE = "move"
     WAIT = "wait"
     ANNOTATE = "annotate"   # draw a hint for the user; never touches input
+    ZOOM = "zoom"           # model asks for a close-up of a region next time
+    ESCALATE = "escalate"   # model asks to hand the task to a stronger model
     DONE = "done"           # policy declares the task finished
 
 

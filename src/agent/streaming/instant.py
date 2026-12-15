@@ -125,6 +125,13 @@ class InstantPolicy(StreamingPolicy):
             return True, []     # wait for the rest before calling a model
         return False, []
 
+    def task_finished(self, instruction, history, success):
+        """Pass outcomes on so a learning fallback (TieredPolicy) can learn."""
+        if self._handled:
+            return None     # done instantly: nothing for the model router to learn
+        hook = getattr(self.fallback, "task_finished", None)
+        return hook(instruction, history, success) if hook else None
+
     async def step(self, ctx: PolicyContext) -> List[Action]:
         handled, acts = self._instant(ctx)
         if handled or self.fallback is None:

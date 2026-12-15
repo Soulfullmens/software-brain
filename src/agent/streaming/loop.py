@@ -308,7 +308,7 @@ class StreamingAgentLoop:
                            if r.action.kind in INPUT_KINDS]
             if len(done_inputs) >= self.max_actions:
                 if self.persistent:
-                    self._end_turn("action limit for this task reached")
+                    self._end_turn("action limit for this task reached", success=False)
                 else:
                     self._finish("max_actions")
                     return
@@ -337,9 +337,10 @@ class StreamingAgentLoop:
         if action.kind == ActionKind.DONE:
             summary = str(action.params.get("summary", ""))
             if self.persistent:
-                self._end_turn(summary)
+                self._end_turn(summary, success=not action.params.get("failed", False))
                 return result(ResultStatus.EXECUTED, summary)
             self._record(result(ResultStatus.EXECUTED, summary))
+            self._task_finished(success=not action.params.get("failed", False))
             self._finish("done")
             return None
         if action.kind == ActionKind.WAIT:
@@ -349,6 +350,10 @@ class StreamingAgentLoop:
         if action.kind == ActionKind.ANNOTATE:
             # Overlays are rendered by the UI from this event; nothing is clicked.
             return result(ResultStatus.EXECUTED, "annotation shown", dict(action.params))
+        if action.kind == ActionKind.ZOOM:
+            return result(ResultStatus.EXECUTED, "close-up will be shown next")
+        if action.kind == ActionKind.ESCALATE:
+            return result(ResultStatus.EXECUTED, str(action.params.get("reason", "")))
 
         # ── input actions: override -> gate -> confirm -> execute ──
         if self.override.human_took_over():
@@ -413,12 +418,25 @@ class StreamingAgentLoop:
         self._touch()
         self._queue_ready.set()
 
-    def _end_turn(self, summary: str) -> None:
+    def _end_turn(self, summary: str, success: bool = True) -> None:
         self._turn_done = True
         self.turns += 1
         dropped = self._drop_queue("task finished")
         self._emit(LoopEventType.TURN_DONE, instruction=self.instruction,
                    summary=summary, dropped=dropped)
+        self._task_finished(success)
+
+    def _task_finished(self, success: bool) -> None:
+        """Tell the policy how the task went, so it can learn from it."""
+        hook = getattr(self.policy, "task_finished", None)
+        if hook is None or not self.instruction.strip():
+            return
+        try:
+            r = hook(self.instruction, self.history[self._turn_start:], success)
+            if inspect.isawaitable(r):
+                asyncio.ensure_future(r)
+        except Exception as e:
+            self._emit(LoopEventType.ERROR, task="learning", error=repr(e))
 
     def _drop_queue(self, why: str) -> int:
         n = 0

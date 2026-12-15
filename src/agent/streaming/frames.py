@@ -210,10 +210,21 @@ class ScreenFrameSource(FrameSource):
             image = buf.getvalue()
             image_w, image_h = full.width, full.height
         self._seq += 1
+        quality = self.jpeg_quality
+
+        def render(region=None, max_width: int = 1280):
+            src = img if region is None else img.crop(
+                (region[0], region[1], region[0] + region[2], region[1] + region[3]))
+            if src.width > max_width:
+                src = src.resize((max_width, max(1, int(src.height * max_width / src.width))))
+            out = io.BytesIO()
+            src.convert("RGB").save(out, format="JPEG", quality=quality)
+            return out.getvalue(), src.width, src.height
+
         return Frame(seq=self._seq, ts=time.monotonic(), width=img.width,
                      height=img.height, thumb=thumb.tobytes(),
                      thumb_w=THUMB_W, thumb_h=THUMB_H, image=image,
-                     image_w=image_w, image_h=image_h)
+                     image_w=image_w, image_h=image_h, render=render)
 
     async def capture(self) -> Optional[Frame]:
         # Grabbing is blocking I/O; keep the event loop free for the policy.

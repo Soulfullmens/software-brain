@@ -108,6 +108,13 @@ class DesktopExecutor(ActionExecutor):
         pyautogui.dragTo(tx, ty, duration=0.4, button=p.get("button", "left"))
         return {"success": True, "dragged": {"from": [x, y], "to": [tx, ty]}}
 
+    def window_title(self) -> Optional[str]:
+        try:
+            info = self.tool.run("get_focused_window")
+            return info.get("title") if isinstance(info, dict) else None
+        except Exception:
+            return None
+
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         try:
             pos = self.tool.run("get_mouse_position")

@@ -796,3 +796,232 @@ def test_history_shows_model_its_own_screenshot_coordinates():
     assert loop.executor.performed[0].params == {"x": 960, "y": 540}     # real screen
     assert '{"x": 640, "y": 360} -> ok' in prompts[-1]                  # model's own frame
     assert "960" not in prompts[-1]
+
+
+# ── model routing, learning, token savings, security ───────────────────────
+
+from src.agent.streaming import (  # noqa: E402
+    Experience, TieredPolicy, TierNet, find_secret,
+)
+
+
+def scripted_model(replies, log=None):
+    """A fake streaming model that returns replies in order (last one repeats)."""
+    state = {"i": 0}
+
+    async def stream(system, user, image):
+        if log is not None:
+            log.append({"user": user, "image": image})
+        r = replies[min(state["i"], len(replies) - 1)]
+        state["i"] += 1
+        yield r
+    return stream
+
+
+DONE = '{"actions": [{"kind": "done", "params": {"summary": "ok"}}]}'
+CLICK_1 = '{"actions": [{"kind": "click", "params": {"x": 10, "y": 10}}]}'
+
+
+class TestLearnedRouter:
+    def test_relu_net_learns_with_backprop(self):
+        net = TierNet(seed=1)
+        data = [("open notepad", "fast"), ("click the ok button", "fast"),
+                ("press save", "fast"), ("model a chair in blender and render it", "strong"),
+                ("research gpus and write a comparison report", "strong"),
+                ("design a poster in photoshop", "strong")]
+        first = sum(net.train(t, y) for t, y in data)
+        for _ in range(25):
+            last = sum(net.train(t, y) for t, y in data)
+        assert last < first * 0.1                                    # loss went down
+        assert net.predict("open chrome")["fast"] > 0.5             # generalises
+        assert net.predict("animate a ball in blender")["strong"] > 0.5
+
+    def test_experience_persists(self, tmp_path):
+        path = str(tmp_path / "exp.json")
+        e = Experience(path, min_examples=1)
+        e.learn("model a chair in blender", "strong", True)
+        e2 = Experience(path, min_examples=1)
+        assert e2.net.updates == 1
+        assert e2.stats["strong"]["ok"] == 1
+
+    def test_heuristic_routes_big_tasks_to_strong(self):
+        e = Experience(None)
+        assert e.choose_tier("open notepad")[0] == "fast"
+        assert e.choose_tier("make a 3d donut in blender")[0] == "strong"
+        assert e.choose_tier("research solar panels and write a report")[0] == "strong"
+
+
+class TestTieredPolicy:
+    def run_task(self, router, instruction="do the thing", **kw):
+        loop = make_loop(router, **kw)
+        summary = asyncio.run(loop.run(instruction))
+        return loop, summary
+
+    def test_simple_task_stays_on_cheap_model(self):
+        fast_log, strong_log = [], []
+        router = TieredPolicy(
+            ModelStreamingPolicy(stream=scripted_model([CLICK_1, DONE], fast_log)),
+            ModelStreamingPolicy(stream=scripted_model([DONE], strong_log)),
+            experience=Experience(None))
+        loop, s = self.run_task(router, "click the ok button")
+        assert s["status"] == "done" and fast_log and not strong_log
+
+    def test_big_task_goes_straight_to_strong(self):
+        fast_log, strong_log = [], []
+        router = TieredPolicy(
+            ModelStreamingPolicy(stream=scripted_model([DONE], fast_log)),
+            ModelStreamingPolicy(stream=scripted_model([CLICK_1, DONE], strong_log)),
+            experience=Experience(None))
+        self.run_task(router, "model a low poly house in blender")
+        assert strong_log and not fast_log
+
+    def test_escalates_when_cheap_model_asks(self):
+        switches = []
+        router = TieredPolicy(
+            ModelStreamingPolicy(stream=scripted_model(
+                ['{"actions": [{"kind": "escalate", "params": {"reason": "too hard"}}]}'])),
+            ModelStreamingPolicy(stream=scripted_model([CLICK_1, DONE])),
+            experience=Experience(None), on_switch=lambda t, why: switches.append((t, why)))
+        loop, s = self.run_task(router, "click the ok button")
+        assert s["status"] == "done"
+        assert switches and switches[-1][0] == "strong" and "too hard" in switches[-1][1]
+
+    def test_escalates_when_cheap_model_repeats_itself(self):
+        strong_log = []
+        router = TieredPolicy(
+            ModelStreamingPolicy(stream=scripted_model([CLICK_1])),        # stuck
+            ModelStreamingPolicy(stream=scripted_model([DONE], strong_log)),
+            experience=Experience(None), repeat_limit=2)
+        loop, s = self.run_task(router, "click the ok button")
+        assert s["status"] == "done" and strong_log
+        clicks = [a for a in loop.executor.performed if a.kind == ActionKind.CLICK]
+        assert len(clicks) == 3
+
+    def test_pinned_mode_and_live_model_swap(self):
+        a_log, b_log = [], []
+        router = TieredPolicy(ModelStreamingPolicy(stream=scripted_model([DONE], a_log)),
+                              ModelStreamingPolicy(stream=scripted_model([DONE])),
+                              experience=Experience(None))
+        router.set_mode("fast")
+        router.set_model("fast", ModelStreamingPolicy(stream=scripted_model([DONE], b_log)))
+        self.run_task(router, "model a chair in blender")   # heavy, but pinned to fast
+        assert b_log and not a_log
+
+    def test_learns_and_replays_keyboard_skill_with_zero_model_calls(self, tmp_path):
+        exp = Experience(str(tmp_path / "e.json"))
+        log = []
+        reply = ('{"actions": [{"kind": "launch", "params": {"name": "notepad"}},'
+                 ' {"kind": "key", "params": {"key": "ctrl+n"}}]}')
+        router = TieredPolicy(ModelStreamingPolicy(stream=scripted_model([reply, DONE], log)),
+                              experience=exp)
+        self.run_task(router, "open notepad with a new file")
+        calls_first = len(log)
+        assert calls_first >= 1 and exp.skills.find("open notepad with a new file")
+
+        router2 = TieredPolicy(ModelStreamingPolicy(stream=scripted_model([DONE], log)),
+                               experience=Experience(str(tmp_path / "e.json")))
+        loop, s = self.run_task(router2, "Please open notepad with a new file")
+        assert len(log) == calls_first                      # no new model call
+        assert [a.kind for a in loop.executor.performed] == [ActionKind.LAUNCH, ActionKind.KEY]
+        assert router2.usage()["skill_replays"] == 1
+
+    def test_router_learns_from_escalated_task(self, tmp_path):
+        exp = Experience(str(tmp_path / "e.json"))
+        router = TieredPolicy(
+            ModelStreamingPolicy(stream=scripted_model(
+                ['{"actions": [{"kind": "escalate"}]}'])),
+            ModelStreamingPolicy(stream=scripted_model([CLICK_1, DONE])),
+            experience=exp)
+        self.run_task(router, "tweak the gradient on the logo")
+        assert exp.net.updates == 1 and exp.stats["strong"]["ok"] == 1
+
+    def test_token_budget_stops_task(self):
+        router = TieredPolicy(ModelStreamingPolicy(stream=scripted_model([CLICK_1])),
+                              experience=Experience(None), token_budget=1, repeat_limit=99)
+        loop, s = self.run_task(router, "click the ok button")
+        assert s["status"] == "done"
+        assert any("token budget" in r.detail for r in loop.history)
+
+
+class TestTokenSavings:
+    class RenderSource(SyntheticFrameSource):
+        """2560x1440 screen whose renderer records what was requested."""
+        def __init__(self):
+            super().__init__([solid_thumb(0)], width=2560, height=1440)
+            self.requests = []
+
+        async def capture(self):
+            f = await super().capture()
+
+            def render(region=None, max_width=1280):
+                self.requests.append((region, max_width))
+                w = region[2] if region else f.width
+                h = region[3] if region else f.height
+                k = min(1.0, max_width / w)
+                return b"\xff\xd8\xffJPG", int(w * k), int(h * k)
+            f.render = render
+            return f
+
+    def test_cheap_tier_sends_smaller_screenshot(self):
+        log = []
+        src = self.RenderSource()
+        policy = ModelStreamingPolicy(stream=scripted_model([DONE], log), image_max_width=1024)
+        loop = make_loop(policy, source=src)
+        asyncio.run(loop.run("look"))
+        assert src.requests[0] == (None, 1024)
+        assert "SCREEN: 1024x576" in log[0]["user"]
+        assert policy.usage["image_tokens_est"] == 1024 * 576 // 750
+
+    def test_zoom_gives_sharp_closeup_and_maps_clicks_exactly(self):
+        log = []
+        src = self.RenderSource()
+        replies = ['{"actions": [{"kind": "zoom", "params": {"x": 512, "y": 288, "w": 128, "h": 72}}]}',
+                   '{"actions": [{"kind": "click", "params": {"x": 100, "y": 50}}]}', DONE]
+        policy = ModelStreamingPolicy(stream=scripted_model(replies, log), image_max_width=1024,
+                                      zoom_max_width=1024)
+        loop = make_loop(policy, source=src)
+        asyncio.run(loop.run("click the tiny icon"))
+        # zoom region in screen px: 512*2.5=1280, 288*2.5=720, 128*2.5=320, 72*2.5=180
+        assert ((1280, 720, 320, 180), 1024) in src.requests
+        assert "CLOSE-UP of region (512,288,128,72)" in log[1]["user"]
+        click = [a for a in loop.executor.performed if a.kind == ActionKind.CLICK][0]
+        # close-up is 320x180 shown at native size (no upscale): (100,50) -> (1380,770)
+        assert click.params == {"x": 1380, "y": 770}
+        assert click.model_params == {"x": 552, "y": 308}             # in 1024-wide frame
+
+
+class TestExtraSecurity:
+    def test_secret_detection(self):
+        assert find_secret("key sk-ant-abcdefghijklmnopqrstuvwx") == "an API key"
+        assert find_secret("4111 1111 1111 1111") == "a payment card number"
+        assert find_secret("ghp_abcdefghijklmnopqrstuvwx12") == "a GitHub token"
+        assert find_secret("call me at 555-123-4567 about order 42") is None
+
+    def test_typing_a_secret_needs_confirmation(self):
+        typed = Action(ActionKind.TYPE, {"text": "AKIAABCDEFGHIJKLMNOP"})
+        loop = make_loop(ScriptedPolicy([Rule("paste", [typed])]))
+        asyncio.run(loop.run("paste my config"))
+        assert loop.executor.performed == []
+        assert (ActionKind.TYPE, ResultStatus.DECLINED) in statuses(loop)
+
+    def test_sensitive_window_needs_confirmation_blocked_window_is_blocked(self):
+        import re
+        gate = SafetyGate(window_title=lambda: "Bitwarden - Vault")
+        d = asyncio.run(gate.check(CLICK, "click it"))
+        assert d.allowed and d.needs_confirmation and "Bitwarden" in d.reason
+        gate = SafetyGate(window_title=lambda: "Online Banking",
+                          blocked_windows=re.compile("banking", re.I))
+        d = asyncio.run(gate.check(CLICK, "click it"))
+        assert not d.allowed
+
+    def test_strong_model_gets_no_extra_permissions(self):
+        """Escalating to a bigger model never bypasses the safety gate."""
+        send = '{"actions": [{"kind": "click", "params": {"x": 1, "y": 1}, "rationale": "click Send"}]}'
+        router = TieredPolicy(
+            ModelStreamingPolicy(stream=scripted_model(['{"actions": [{"kind": "escalate"}]}'])),
+            ModelStreamingPolicy(stream=scripted_model([send, DONE])),
+            experience=Experience(None))
+        loop = make_loop(router)
+        asyncio.run(loop.run("email the report to bob"))
+        assert loop.executor.performed == []
+        assert (ActionKind.CLICK, ResultStatus.DECLINED) in statuses(loop)

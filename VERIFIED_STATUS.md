@@ -65,6 +65,14 @@ A file existing is not proof of a feature working. Tests are proof.
 | Next decision sees a screenshot taken after the last action | VERIFIED | `test_policy_sees_screen_captured_after_its_action` |
 | Voice: partial transcripts while talking, final on silence, "stop" pauses | VERIFIED | `TestVoice` (fake transcriber, synthetic audio) |
 | Real microphone + faster-whisper | UNVERIFIED | Needs audio hardware |
+| Fast model for simple tasks, strong model for heavy ones; escalation on ask / repeat / failure / step budget | VERIFIED | `TestTieredPolicy`; real run: Haiku-only for a 2-step task |
+| Switch models or pin a tier while running | VERIFIED | `test_pinned_mode_and_live_model_swap` |
+| Own ReLU network trained by backprop learns which tier a task needs | VERIFIED | `test_relu_net_learns_with_backprop`, `test_router_learns_from_escalated_task` |
+| Learned keyboard skills replay with zero model calls | VERIFIED | `test_learns_and_replays_keyboard_skill_with_zero_model_calls` |
+| Smaller screenshots for the cheap tier; zoom maps clicks exactly | VERIFIED | `TestTokenSavings` |
+| Per-task token budget | VERIFIED | `test_token_budget_stops_task` (estimates, not billed tokens) |
+| Typing secrets / acting in sensitive windows needs confirmation; stronger model gets no extra rights | VERIFIED | `TestExtraSecurity` |
+| Router picks well on real tasks over time | UNVERIFIED | Needs real usage history |
 | API models (anthropic/openai/gemini/ollama) complete real tasks | UNVERIFIED | Request format tested against mocks only; no keys here |
 | Real screen capture (`mss`/`pyautogui`) and real input via `DesktopToolV2` | UNVERIFIED | Needs a display; CI is headless |
 | A vision model plans good actions from live frames | UNVERIFIED | Needs an API key and a benchmark; only a fake model is tested |
