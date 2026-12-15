@@ -36,6 +36,10 @@ class Frame:
     thumb_w: int
     thumb_h: int
     image: Optional[bytes] = None
+    # Size of ``image`` in pixels. A model answers in these coordinates; the
+    # policy scales them back to screen coordinates (width x height).
+    image_w: int = 0
+    image_h: int = 0
     changed_ratio: float = 1.0
     # Dirty regions in screen coordinates: (x, y, w, h)
     dirty: List[Tuple[int, int, int, int]] = field(default_factory=list)
@@ -52,6 +56,9 @@ class InstructionChunk:
 
 class ActionKind(str, Enum):
     CLICK = "click"
+    DOUBLE_CLICK = "double_click"
+    DRAG = "drag"
+    LAUNCH = "launch"       # start an app by name (whitelisted in DesktopToolV2)
     TYPE = "type"
     KEY = "key"
     SCROLL = "scroll"
@@ -62,7 +69,8 @@ class ActionKind(str, Enum):
 
 
 # Kinds that drive the real mouse/keyboard and so must pass the safety gate.
-INPUT_KINDS = {ActionKind.CLICK, ActionKind.TYPE, ActionKind.KEY,
+INPUT_KINDS = {ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.DRAG,
+               ActionKind.LAUNCH, ActionKind.TYPE, ActionKind.KEY,
                ActionKind.SCROLL, ActionKind.MOVE}
 
 
@@ -110,6 +118,7 @@ class LoopEventType(str, Enum):
     PAUSED = "paused"
     RESUMED = "resumed"
     INTERRUPTED = "interrupted"
+    TURN_DONE = "turn_done"     # one task finished; session keeps running
     ERROR = "error"
     FINISHED = "finished"
 

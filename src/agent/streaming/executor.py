@@ -27,8 +27,10 @@ class DryRunExecutor(ActionExecutor):
         if self.delay:
             await asyncio.sleep(self.delay)
         self.performed.append(action)
-        if action.kind in (ActionKind.CLICK, ActionKind.MOVE):
+        if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.MOVE):
             self._cursor = (int(action.params.get("x", 0)), int(action.params.get("y", 0)))
+        elif action.kind == ActionKind.DRAG:
+            self._cursor = (int(action.params.get("to_x", 0)), int(action.params.get("to_y", 0)))
         return {"dry_run": True, "kind": action.kind.value, "params": action.params}
 
     def cursor_position(self) -> Optional[Tuple[int, int]]:
@@ -48,6 +50,7 @@ class DesktopExecutor(ActionExecutor):
         ActionKind.KEY: "key_press",
         ActionKind.SCROLL: "scroll",
         ActionKind.MOVE: "move_mouse",
+        ActionKind.LAUNCH: "launch_app",
     }
 
     def __init__(self, tool: Any = None):
@@ -57,6 +60,8 @@ class DesktopExecutor(ActionExecutor):
         self.tool = tool
 
     async def execute(self, action: Action) -> Any:
+        if action.kind in (ActionKind.DOUBLE_CLICK, ActionKind.DRAG):
+            return await asyncio.to_thread(self._pointer, action)
         cmd = self.COMMANDS.get(action.kind)
         if cmd is None:
             return {"skipped": action.kind.value}
@@ -65,6 +70,19 @@ class DesktopExecutor(ActionExecutor):
         if isinstance(result, dict) and result.get("error"):
             raise RuntimeError(result["error"])
         return result
+
+    @staticmethod
+    def _pointer(action: Action) -> Any:
+        import pyautogui  # type: ignore  (FAILSAFE is enabled by desktop_v2)
+        p = action.params
+        x, y = int(p.get("x", 0)), int(p.get("y", 0))
+        if action.kind == ActionKind.DOUBLE_CLICK:
+            pyautogui.doubleClick(x, y)
+            return {"success": True, "double_clicked": {"x": x, "y": y}}
+        tx, ty = int(p.get("to_x", x)), int(p.get("to_y", y))
+        pyautogui.moveTo(x, y)
+        pyautogui.dragTo(tx, ty, duration=0.4, button=p.get("button", "left"))
+        return {"success": True, "dragged": {"from": [x, y], "to": [tx, ty]}}
 
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         try:

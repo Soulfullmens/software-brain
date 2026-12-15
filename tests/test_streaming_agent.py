@@ -267,3 +267,164 @@ class TestModelPolicy:
         loop = make_loop(policy, source=source, idle_timeout=0.4)
         asyncio.run(loop.run("look around"))
         assert active["max"] == 1
+
+
+# ── any model, any task ────────────────────────────────────────────────────
+
+import json  # noqa: E402
+
+import httpx  # noqa: E402
+
+from src.agent.streaming import make_complete  # noqa: E402
+
+
+def _capture_transport(reply_json):
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["headers"] = dict(request.headers)
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=reply_json)
+
+    return httpx.MockTransport(handler), seen
+
+
+class TestModelAdapters:
+    def test_openai_adapter_sends_screenshot(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        transport, seen = _capture_transport(
+            {"choices": [{"message": {"content": '{"actions": []}'}}]})
+        complete = make_complete("openai:gpt-test", transport=transport)
+        out = asyncio.run(complete("sys", "hello", b"\x89PNG"))
+        assert out == '{"actions": []}'
+        assert seen["url"].endswith("/v1/chat/completions")
+        assert seen["headers"]["authorization"] == "Bearer test-key"
+        user = seen["body"]["messages"][1]["content"]
+        assert user[1]["image_url"]["url"].startswith("data:image/png;base64,")
+        assert seen["body"]["model"] == "gpt-test"
+
+    def test_anthropic_adapter_sends_screenshot(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        transport, seen = _capture_transport({"content": [{"type": "text", "text": "ok"}]})
+        complete = make_complete("anthropic:claude-test", transport=transport)
+        assert asyncio.run(complete("sys", "hello", b"\x89PNG")) == "ok"
+        assert seen["url"] == "https://api.anthropic.com/v1/messages"
+        assert seen["headers"]["x-api-key"] == "test-key"
+        assert seen["body"]["system"] == "sys"
+        assert seen["body"]["messages"][0]["content"][0]["type"] == "image"
+
+    def test_ollama_and_gemini_use_compatible_endpoints(self, monkeypatch):
+        reply = {"choices": [{"message": {"content": "x"}}]}
+        monkeypatch.setenv("GEMINI_API_KEY", "g")
+        for spec, host in (("ollama:llava", "localhost:11434"),
+                           ("gemini:gemini-test", "generativelanguage.googleapis.com")):
+            transport, seen = _capture_transport(reply)
+            asyncio.run(make_complete(spec, transport=transport)("s", "u", None))
+            assert host in seen["url"] and seen["url"].endswith("/chat/completions")
+
+    def test_command_adapter_runs_any_cli(self):
+        # Stand-in for e.g. "claude -p": reads the prompt on stdin, prints JSON.
+        script = ("import sys,json; p=sys.stdin.read(); "
+                  "print(json.dumps({'actions':[{'kind':'done','params':{'summary':str('INSTRUCTION' in p)}}]}))")
+        complete = make_complete(f'cmd:{sys.executable} -c "{script}"')
+        out = asyncio.run(complete("sys", "INSTRUCTION (final): 'x'", None))
+        assert parse_actions(out)[0].params["summary"] == "True"
+
+    def test_unknown_provider_rejected(self):
+        import pytest
+        with pytest.raises(ValueError):
+            make_complete("nope:model")
+        with pytest.raises(ValueError):
+            make_complete("openai")
+
+
+class TestGeneralControl:
+    def test_model_coordinates_scaled_to_real_screen(self):
+        """Model sees a 1280-wide screenshot of a 2560-wide screen: clicks must be doubled."""
+        async def complete(system, user, image):
+            assert image == b"png" and "SCREEN: 1280x720" in user
+            if "RECENT RESULTS" in user:
+                return '{"actions": [{"kind": "done"}]}'
+            return ('{"actions": [{"kind": "click", "params": {"x": 100, "y": 50}},'
+                    ' {"kind": "drag", "params": {"x": 10, "y": 10, "to_x": 20, "to_y": 30}}]}')
+
+        class HiDpiSource(SyntheticFrameSource):
+            async def capture(self):
+                f = await super().capture()
+                f.image, f.image_w, f.image_h = b"png", 1280, 720
+                return f
+
+        source = HiDpiSource([solid_thumb(0)], width=2560, height=1440)
+        loop = make_loop(ModelStreamingPolicy(complete), source=source)
+        asyncio.run(loop.run("do it"))
+        click, drag = loop.executor.performed
+        assert click.params == {"x": 200, "y": 100}
+        assert drag.params == {"x": 20, "y": 20, "to_x": 40, "to_y": 60}
+
+    def test_new_action_kinds_pass_kernel(self):
+        from src.agent.security.security_kernel import SecurityKernel
+        acts = [Action(ActionKind.LAUNCH, {"name": "notepad"}),
+                Action(ActionKind.DOUBLE_CLICK, {"x": 5, "y": 5}),
+                Action(ActionKind.DRAG, {"x": 1, "y": 1, "to_x": 9, "to_y": 9}),
+                Action(ActionKind.KEY, {"key": "ctrl+s"})]
+        loop = make_loop(ScriptedPolicy([Rule("go", acts)]), gate=SafetyGate(SecurityKernel()))
+        asyncio.run(loop.run("go"))
+        assert [a.kind for a in loop.executor.performed] == [a.kind for a in acts]
+
+    def test_persistent_session_takes_one_command_after_another(self):
+        policy = ScriptedPolicy([
+            Rule("notepad", [Action(ActionKind.LAUNCH, {"name": "notepad"})]),
+            Rule("save", [Action(ActionKind.KEY, {"key": "ctrl+s"})]),
+        ])
+        loop = make_loop(policy, persistent=True, idle_timeout=0.2)
+
+        async def main():
+            task = asyncio.create_task(loop.run())
+            loop.feed("open notepad", final=True)
+            await asyncio.sleep(0.4)
+            assert loop.turns == 1 and not task.done()   # still alive after "done"
+            loop.feed("now save it", final=True)
+            await asyncio.sleep(0.4)
+            loop.interrupt("user quit")
+            return await task
+
+        summary = asyncio.run(main())
+        assert summary["tasks_completed"] == 2
+        assert [a.kind for a in loop.executor.performed] == [ActionKind.LAUNCH, ActionKind.KEY]
+
+    def test_new_command_resumes_after_human_override(self):
+        loop = make_loop(ScriptedPolicy([Rule("type", [Action(ActionKind.TYPE, {"text": "hi"})])]),
+                         persistent=True)
+
+        async def main():
+            task = asyncio.create_task(loop.run())
+            await asyncio.sleep(0.05)
+            loop.pause("human moved the mouse")
+            loop.feed("type hi", final=True)
+            await asyncio.sleep(0.3)
+            loop.interrupt()
+            await task
+
+        asyncio.run(main())
+        assert not loop.paused
+        assert [a.kind for a in loop.executor.performed] == [ActionKind.TYPE]
+
+
+def test_new_command_replaces_unfinished_task():
+    slow = [Action(ActionKind.WAIT, {"seconds": 0.2}), Action(ActionKind.TYPE, {"text": "old"})]
+    policy = ScriptedPolicy([Rule("first", slow),
+                             Rule("second", [Action(ActionKind.TYPE, {"text": "new"})])])
+    loop = make_loop(policy, persistent=True)
+
+    async def main():
+        task = asyncio.create_task(loop.run())
+        loop.feed("first task", final=True)
+        await asyncio.sleep(0.05)          # WAIT is running, TYPE old is queued
+        loop.feed("second task", final=True)
+        await asyncio.sleep(0.5)
+        loop.interrupt()
+        await task
+
+    asyncio.run(main())
+    assert [a.params["text"] for a in loop.executor.performed] == ["new"]

@@ -32,45 +32,65 @@ See [`VERIFIED_STATUS.md`](VERIFIED_STATUS.md) for the full table.
 
 ---
 
-## Streaming Computer-Use Agent (`src/agent/streaming/`)
+## Live Computer-Use Agent (`src/agent/streaming/`)
 
-A continuous perceive → decide → act loop, in place of the usual
-"screenshot → wait for model → act → screenshot" cycle. It follows the pattern
-described for real-time computer-use agents (live screen feed, instruction
-streamed in, acting while still listening), built on this repo's own
+Lets an AI model operate the computer through mouse and keyboard: open apps,
+click, type, drag, use shortcuts, follow multi-step tasks. Start a session and
+keep giving commands. It's built as a continuous perceive → decide → act loop,
+the pattern described for real-time computer-use agents, on top of this repo's
 `SecurityKernel` and `DesktopToolV2`.
 
 ```
  perceive (N fps) ──► tile diff ──► latest changed frame ─┐
- listen (instruction chunks, typed or speech-to-text) ────┼──► decide (policy) ──► action queue
-                                                          │                              │
-            results / screen changes wake the policy ◄────┴──── act ◄── safety gate ◄───┘
+ listen (commands, typed or speech-to-text) ──────────────┼──► decide (any model) ──► action queue
+                                                          │                                 │
+            results / screen changes wake the model ◄─────┴──── act ◄── safety gate ◄──────┘
 ```
 
-- **Concurrent stages:** capture, listening, model calls and execution run as
-  separate asyncio tasks, so the screen keeps being watched while an action runs.
-- **Delta frames:** unchanged frames never reach the model; it gets the latest
-  frame plus the changed regions, and only one model call is in flight at a time.
-- **Partial instructions:** the policy is called as words arrive and can take
-  safe first steps before the user finishes.
-- **Safety on every input action:** human mouse movement pauses the agent and
-  drops queued actions; send/pay/delete-style steps wait for confirmation (denied
-  by default); `SecurityKernel` runs its full pipeline, including an injection
-  scan of typed text and the authority levels (LOCKED blocks all input).
-- **Pluggable policy:** `ScriptedPolicy` (macros, tests) or `ModelStreamingPolicy`
-  over any async `complete()` function: Claude vision via `anthropic_vision_complete`,
-  or the text-only `LLMRouter` via `router_complete`.
+**Bring any model** with `--model provider:model`:
+
+| Spec | What it uses | Needs |
+|------|--------------|-------|
+| `anthropic:<model>` | Claude, sees the screen | `ANTHROPIC_API_KEY` |
+| `openai:<model>` | GPT, sees the screen | `OPENAI_API_KEY` |
+| `gemini:<model>` | Gemini, sees the screen | `GEMINI_API_KEY` |
+| `ollama:<model>` | local vision model (e.g. qwen2.5vl, llava) | Ollama running |
+| `compat:<model>` | any OpenAI-compatible server (OpenRouter, Groq, vLLM, LM Studio) | `OPENAI_BASE_URL` |
+| `cmd:<command>` | any CLI that reads stdin, e.g. `cmd:claude -p` for Claude Code | text only: it can't see pixels, so clicking is unreliable |
+
+In code, a model is just an async function `complete(system, text, png) -> str`,
+so anything else can be plugged in through `ModelStreamingPolicy(complete)`.
 
 ```bash
-python live_agent.py --demo "open the browser and search for flights"   # offline, dry run
-pip install -e ".[live]"                                               # mss, pillow, pyautogui
-python live_agent.py --screen "open notepad and type hello"            # real screen, dry run
-python live_agent.py --screen --execute "open notepad and type hello"  # drives the desktop
+pip install -e ".[live]"                                         # mss, pillow, pyautogui
+python live_agent.py --demo                                      # offline, no model, dry run
+python live_agent.py --model anthropic:claude-sonnet-5-5         # real screen, dry run
+python live_agent.py --model openai:gpt-5 --execute              # actually drives the PC
+python live_agent.py --model ollama:qwen2.5vl --execute --once "open notepad and write a haiku"
 ```
 
-Verified by `tests/test_streaming_agent.py` (18 tests, synthetic frames, no display).
-Not yet verified: live screen capture and real desktop execution, and how well a
-model actually plans from frames. Those need a display and an API key.
+**How it behaves**
+- Capture, listening, model calls and execution run concurrently, so the screen
+  keeps being watched while an action runs. Unchanged frames never reach the model,
+  and only one model call is in flight at a time.
+- It can start on a partial instruction. A new command replaces the task in progress.
+- Screenshots are downscaled for the model and its click coordinates are scaled
+  back to the real screen (HiDPI safe).
+- Actions: click / double-click / right-click, drag, move, type, key combos
+  (`ctrl+s`, `alt+tab`), scroll, launch app, wait, on-screen annotation, done.
+
+**Safety on every input action**
+- Moving the mouse yourself pauses the agent and drops what it had queued; your next
+  command hands control back. pyautogui's corner failsafe is a hard stop.
+- Send / pay / delete / submit-style steps wait for your `y` (default is no).
+- `SecurityKernel` checks each action: injection scan of typed text, rate limits,
+  authority levels (LOCKED blocks all input). App launch is limited to
+  `DesktopToolV2`'s whitelist.
+- Dry run is the default; `--execute` is needed to touch the machine.
+
+Verified by `tests/test_streaming_agent.py` (28 tests, synthetic frames and mocked
+model APIs, no display). Not yet verified: a real screen, real input events, and how
+well each model actually completes tasks.
 
 ---
 

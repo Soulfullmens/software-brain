@@ -83,6 +83,9 @@ class GateDecision:
 # Map streaming action kinds onto the desktop tool/commands the kernel knows.
 KERNEL_COMMAND = {
     ActionKind.CLICK: "click",
+    ActionKind.DOUBLE_CLICK: "click",
+    ActionKind.DRAG: "drag",
+    ActionKind.LAUNCH: "launch_app",
     ActionKind.TYPE: "type_text",
     ActionKind.KEY: "key_press",
     ActionKind.SCROLL: "scroll",
@@ -103,7 +106,7 @@ class SafetyGate:
         text = " ".join(str(v) for v in action.params.values())
         if action.kind == ActionKind.TYPE and SENSITIVE_WORDS.search(action.rationale or ""):
             return f"typing for a sensitive step: {action.rationale}"
-        if action.kind in (ActionKind.CLICK, ActionKind.KEY):
+        if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.KEY):
             target = f"{action.rationale} {action.params.get('label', '')} {text}"
             m = SENSITIVE_WORDS.search(target)
             if m:

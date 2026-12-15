@@ -191,6 +191,7 @@ class ScreenFrameSource(FrameSource):
         img = self._grab()
         thumb = img.convert("L").resize((THUMB_W, THUMB_H))
         image = None
+        image_w = image_h = 0
         if self.encode_full:
             full = img
             if full.width > self.full_max_width:
@@ -199,10 +200,12 @@ class ScreenFrameSource(FrameSource):
             buf = io.BytesIO()
             full.save(buf, format="PNG", optimize=False)
             image = buf.getvalue()
+            image_w, image_h = full.width, full.height
         self._seq += 1
         return Frame(seq=self._seq, ts=time.monotonic(), width=img.width,
                      height=img.height, thumb=thumb.tobytes(),
-                     thumb_w=THUMB_W, thumb_h=THUMB_H, image=image)
+                     thumb_w=THUMB_W, thumb_h=THUMB_H, image=image,
+                     image_w=image_w, image_h=image_h)
 
     async def capture(self) -> Optional[Frame]:
         # Grabbing is blocking I/O; keep the event loop free for the policy.

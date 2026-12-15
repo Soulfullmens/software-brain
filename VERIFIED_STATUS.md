@@ -43,7 +43,7 @@ A file existing is not proof of a feature working. Tests are proof.
 
 ---
 
-## Streaming Computer-Use Loop (`src/agent/streaming/`)
+## Live Computer-Use Agent (`src/agent/streaming/`)
 
 | Claim | Status | Proof |
 |-------|--------|-------|
@@ -54,6 +54,11 @@ A file existing is not proof of a feature working. Tests are proof.
 | Human moving the mouse pauses the agent and drops queued actions | VERIFIED | `test_human_mouse_movement_pauses_agent` (simulated cursor) |
 | Send/pay/delete-style actions wait for confirmation; denied by default | VERIFIED | `test_sensitive_action_declined_by_default`, `test_sensitive_action_runs_after_approval` |
 | Desktop input actions pass through `SecurityKernel.check_action` | VERIFIED | `test_kernel_blocks_injected_text`, `test_locked_authority_blocks_input` |
+| Claude / GPT / Gemini / Ollama / OpenAI-compatible adapters send the right request with the screenshot | VERIFIED | `TestModelAdapters` (mocked HTTP) |
+| Any CLI (e.g. Claude Code `claude -p`) can act as the model | VERIFIED | `test_command_adapter_runs_any_cli` (stand-in script, not the real CLI) |
+| Model click coordinates are scaled from the screenshot to the real screen | VERIFIED | `test_model_coordinates_scaled_to_real_screen` |
+| Always-on session: commands one after another; a new one replaces the running task | VERIFIED | `test_persistent_session_takes_one_command_after_another`, `test_new_command_replaces_unfinished_task` |
+| Real model APIs answer and complete tasks | UNVERIFIED | Needs API keys; only mocked responses are tested |
 | Real screen capture (`mss`/`pyautogui`) and real input via `DesktopToolV2` | UNVERIFIED | Needs a display; CI is headless |
 | A vision model plans good actions from live frames | UNVERIFIED | Needs an API key and a benchmark; only a fake model is tested |
 | Sensitive-action detection catches every risky step | UNVERIFIED | Keyword heuristics plus the policy's own `sensitive` flag; not exhaustive |

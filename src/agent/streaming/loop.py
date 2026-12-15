@@ -47,7 +47,8 @@ class StreamingAgentLoop:
                  confirm_timeout: float = 60.0,
                  max_wait_action: float = 5.0,
                  on_event: Optional[EventHandler] = None,
-                 keep_events: int = 1000):
+                 keep_events: int = 1000,
+                 persistent: bool = False):
         self.source = source
         self.policy = policy
         self.executor = executor or DryRunExecutor()
@@ -63,6 +64,10 @@ class StreamingAgentLoop:
         self.max_wait_action = max_wait_action
         self.on_event = on_event
         self.events: Deque[LoopEvent] = deque(maxlen=keep_events)
+        # persistent=True: an always-on session. "done" ends the current task,
+        # not the loop; the next instruction starts a new task. Stop with
+        # interrupt() (or max_seconds).
+        self.persistent = persistent
 
         # state
         self.instruction = ""
@@ -72,6 +77,9 @@ class StreamingAgentLoop:
         self.memo: Dict[str, Any] = {}
         self.paused = False
         self.status = "idle"
+        self.turns = 0
+        self._turn_start = 0        # index into history where this task began
+        self._turn_done = False
 
         self._queue: Deque[Action] = deque()
         self._queue_ready = asyncio.Event()
@@ -154,6 +162,7 @@ class StreamingAgentLoop:
         return {
             "status": self.status,
             "instruction": self.instruction,
+            "tasks_completed": self.turns,
             "actions": by_status,
             "frames_captured": self._frames_captured,
             "frames_sent_to_policy": self._frames_emitted,
@@ -177,9 +186,20 @@ class StreamingAgentLoop:
     async def _listen(self) -> None:
         while True:
             chunk = await self._instr_q.get()
-            if self.instruction_final and chunk.text.strip():
-                # A new instruction after the last one finished: start a new turn.
+            if (self.instruction_final or self._turn_done) and chunk.text.strip():
+                # A new instruction after the last one: start a new task. If the
+                # old one was still running, the new command replaces it.
+                if not self._turn_done:
+                    self._drop_queue("replaced by a new instruction")
                 self.instruction, self.instruction_final = "", False
+                self._turn_start = len(self.history)
+                self._turn_done = False
+                try:
+                    await self.policy.reset()
+                except Exception:
+                    pass
+            if self.paused and chunk.text.strip():
+                self.resume()       # giving a new command hands control back
             if chunk.text:
                 sep = "" if (not self.instruction or self.instruction.endswith(" ")
                              or chunk.text.startswith(" ")) else " "
@@ -210,7 +230,7 @@ class StreamingAgentLoop:
         while True:
             await self._wake.wait()
             self._wake.clear()
-            if self.paused or self._finished.is_set():
+            if self.paused or self._finished.is_set() or self._turn_done:
                 continue
             if not self.instruction.strip():
                 continue    # nothing asked yet; keep watching
@@ -218,7 +238,7 @@ class StreamingAgentLoop:
             ctx = PolicyContext(instruction=self.instruction,
                                 instruction_final=self.instruction_final,
                                 frame=self.latest_frame,
-                                history=list(self.history),
+                                history=self.history[self._turn_start:],
                                 pending=list(self._queue) + ([self._inflight] if self._inflight else []),
                                 reason=reasons, memo=self.memo)
             self._deciding = True
@@ -256,12 +276,19 @@ class StreamingAgentLoop:
                 result = await self._run_one(action)
             finally:
                 self._inflight = None
-            if result is None:          # DONE
+            if result is None:          # DONE in single-task mode
                 return
             self._record(result)
-            if len([r for r in self.history if r.action.kind in INPUT_KINDS]) >= self.max_actions:
-                self._finish("max_actions")
-                return
+            if action.kind == ActionKind.DONE:
+                continue
+            done_inputs = [r for r in self.history[self._turn_start:]
+                           if r.action.kind in INPUT_KINDS]
+            if len(done_inputs) >= self.max_actions:
+                if self.persistent:
+                    self._end_turn("action limit for this task reached")
+                else:
+                    self._finish("max_actions")
+                    return
 
     async def _watchdog(self) -> None:
         while True:
@@ -271,8 +298,8 @@ class StreamingAgentLoop:
                 self._drop_queue("time limit")
                 self._finish("timeout")
                 return
-            idle = (self.instruction_final and not self._queue and self._inflight is None
-                    and not self._deciding and not self.paused)
+            idle = (not self.persistent and self.instruction_final and not self._queue
+                    and self._inflight is None and not self._deciding and not self.paused)
             if idle and now - self._last_activity > self.idle_timeout:
                 self._finish("idle")
                 return
@@ -285,7 +312,11 @@ class StreamingAgentLoop:
                                 latency_ms=(time.time() - action.created_ts) * 1000)
 
         if action.kind == ActionKind.DONE:
-            self._record(result(ResultStatus.EXECUTED, str(action.params.get("summary", ""))))
+            summary = str(action.params.get("summary", ""))
+            if self.persistent:
+                self._end_turn(summary)
+                return result(ResultStatus.EXECUTED, summary)
+            self._record(result(ResultStatus.EXECUTED, summary))
             self._finish("done")
             return None
         if action.kind == ActionKind.WAIT:
@@ -334,6 +365,13 @@ class StreamingAgentLoop:
                    latency_ms=round(r.latency_ms, 1))
         self._touch()
         self._poke("result")
+
+    def _end_turn(self, summary: str) -> None:
+        self._turn_done = True
+        self.turns += 1
+        dropped = self._drop_queue("task finished")
+        self._emit(LoopEventType.TURN_DONE, instruction=self.instruction,
+                   summary=summary, dropped=dropped)
 
     def _drop_queue(self, why: str) -> int:
         n = 0

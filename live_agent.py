@@ -1,115 +1,154 @@
 """
-live_agent.py — run the streaming computer-use loop.
+live_agent.py — let any AI model operate your computer.
 
+Start a session, then type what you want done, one command after another.
 Dry run by default: actions are printed, nothing touches your mouse/keyboard.
 
-    # offline demo, no display or API key needed
-    python live_agent.py --demo "open the browser and search for flights"
+    python live_agent.py --model anthropic:claude-sonnet-5-5            # dry run
+    python live_agent.py --model openai:gpt-5 --execute                 # really drive the PC
+    python live_agent.py --model ollama:qwen2.5vl --execute             # local model, no key
+    python live_agent.py --model "cmd:claude -p"                        # Claude Code CLI (text only)
+    python live_agent.py --model openai:gpt-5 --once "open notepad and write a haiku"
 
-    # watch the real screen, let a vision model plan, still dry run
-    ANTHROPIC_API_KEY=... python live_agent.py --screen "open notepad and type hello"
+Models: anthropic:, openai:, gemini:, ollama:, compat: (any OpenAI-compatible
+server via OPENAI_BASE_URL), cmd: (any CLI reading the prompt on stdin).
+Keys come from ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY.
 
-    # actually drive the desktop (needs a display, pyautogui, mss, pillow)
-    python live_agent.py --screen --execute "open notepad and type hello"
-
-The instruction is fed word by word (--words-per-sec) so you can see the agent
-start before the sentence is finished. Sensitive steps ask for y/N on the
-terminal. Move the mouse yourself at any time to pause the agent; slam it
-into a screen corner to trigger pyautogui's failsafe.
+While it runs:
+  type a command   give it a new task (also takes control back after a pause)
+  /pause /resume   hold or continue      /stop    end the session
+  y / n            answer a confirmation for a sensitive step (send, pay, delete...)
+  move the mouse   pauses the agent at once; slam it into a corner = hard stop
 """
 import argparse
 import asyncio
 import json
-import os
 import sys
+from typing import Optional
 
 from src.agent.streaming import (Action, ActionKind, DesktopExecutor, DryRunExecutor,
                                  ModelStreamingPolicy, Rule, SafetyGate, ScriptedPolicy,
-                                 StreamingAgentLoop, SyntheticFrameSource,
-                                 anthropic_vision_complete, router_complete, solid_thumb)
+                                 StreamingAgentLoop, SyntheticFrameSource, is_vision,
+                                 make_complete, solid_thumb)
 
 
 def demo_policy() -> ScriptedPolicy:
+    """Offline stand-in for a model, so the plumbing can be tried with no key."""
     return ScriptedPolicy([
-        Rule(r"\bopen\b.*\bbrowser\b", [
-            Action(ActionKind.KEY, {"key": "win"}, "open start menu"),
-            Action(ActionKind.TYPE, {"text": "chrome"}, "search for the browser"),
-            Action(ActionKind.KEY, {"key": "enter"}, "launch it"),
-            Action(ActionKind.WAIT, {"seconds": 0.5}, "let it open"),
-        ]),
-        Rule(r"\bsearch for (.+)", [
-            Action(ActionKind.CLICK, {"x": 640, "y": 60}, "focus address bar"),
-        ], require_final=True),
+        Rule(r"\bnotepad\b", [Action(ActionKind.LAUNCH, {"name": "notepad"}, "open notepad"),
+                              Action(ActionKind.WAIT, {"seconds": 0.5}, "let it open")]),
+        Rule(r"\b(write|type) (.+)", [Action(ActionKind.TYPE, {"text": "hello from the agent"},
+                                             "type the text")], require_final=True),
+        Rule(r"\bsave\b", [Action(ActionKind.KEY, {"key": "ctrl+s"}, "save")]),
     ])
 
 
-def model_policy(send_images: bool) -> ModelStreamingPolicy:
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        from anthropic import AsyncAnthropic
-        model = os.environ.get("LIVE_AGENT_MODEL", "claude-sonnet-5-5")
-        return ModelStreamingPolicy(anthropic_vision_complete(AsyncAnthropic(), model),
-                                    send_images=send_images)
-    from src.agent.llm_router import LLMRouter
-    print("[live_agent] no ANTHROPIC_API_KEY: using LLMRouter (text-only frame summaries)")
-    return ModelStreamingPolicy(router_complete(LLMRouter.from_env()), send_images=False)
+class Terminal:
+    """One stdin reader for both commands and y/N confirmations."""
 
+    def __init__(self):
+        self.pending: Optional[asyncio.Future] = None
 
-async def ask_terminal(action: Action, reason: str) -> bool:
-    prompt = f"\n  ⚠ confirm {action.kind.value} {action.params} — {reason}? [y/N] "
-    answer = await asyncio.to_thread(input, prompt)
-    return answer.strip().lower() in ("y", "yes")
+    async def confirm(self, action: Action, reason: str) -> bool:
+        self.pending = asyncio.get_running_loop().create_future()
+        print(f"\n  ⚠ CONFIRM {action.kind.value} {json.dumps(action.params)}\n"
+              f"    why: {reason}\n    allow? [y/N] ", end="", flush=True)
+        try:
+            return await self.pending
+        finally:
+            self.pending = None
+
+    async def read_commands(self, loop: StreamingAgentLoop) -> None:
+        print("> ", end="", flush=True)
+        while True:
+            line = await asyncio.to_thread(sys.stdin.readline)
+            if not line:                       # EOF
+                loop.interrupt("stdin closed")
+                return
+            text = line.strip()
+            if self.pending and not self.pending.done():
+                self.pending.set_result(text.lower() in ("y", "yes"))
+                continue
+            if text in ("/stop", "/quit", "/exit"):
+                loop.interrupt("user stopped")
+                return
+            if text == "/pause":
+                loop.pause("user")
+            elif text == "/resume":
+                loop.resume()
+            elif text:
+                loop.feed(text, final=True)
 
 
 def print_event(ev) -> None:
     t, d = ev.type.value, ev.data
-    if t == "frame":
+    if t in ("frame", "instruction", "started", "finished"):
         return
     if t == "action_result":
+        if d["kind"] == "done":
+            return
         print(f"  [{d['status']:>9}] {d['kind']} {json.dumps(d['params'])} "
-              f"({d['latency_ms']} ms) {d['detail'][:60]}")
-    elif t == "instruction":
-        print(f"  heard: {d['text']!r}{' (final)' if d['final'] else ' …'}")
+              f"({d['latency_ms']} ms) {d['detail'][:70]}")
     elif t == "planned":
-        print(f"  plan:  {d['kind']} {json.dumps(d['params'])}  # {d['rationale']}")
-    elif t in ("human_override", "paused", "interrupted", "error", "confirm_required"):
-        print(f"  ** {t}: {d}")
+        print(f"  plan: {d['kind']} {json.dumps(d['params'])}  # {d['rationale']}")
+    elif t == "turn_done":
+        print(f"  ✓ done: {d['summary'] or d['instruction']}\n> ", end="", flush=True)
+    elif t == "human_override":
+        print("  ✋ you moved the mouse: agent paused. Type a command or /resume.")
+    elif t in ("paused", "resumed", "interrupted", "error"):
+        print(f"  ** {t} {d if d else ''}")
 
 
 async def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("instruction")
-    ap.add_argument("--demo", action="store_true", help="scripted policy + synthetic screen")
-    ap.add_argument("--screen", action="store_true", help="capture the real screen")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", help="provider:model, e.g. anthropic:claude-sonnet-5-5")
+    ap.add_argument("--demo", action="store_true", help="no model: scripted offline demo")
     ap.add_argument("--execute", action="store_true", help="really move the mouse / type")
-    ap.add_argument("--fps", type=float, default=8)
-    ap.add_argument("--words-per-sec", type=float, default=4)
+    ap.add_argument("--no-screen", action="store_true", help="don't capture the real screen")
+    ap.add_argument("--once", metavar="TASK", help="run one task and exit")
+    ap.add_argument("--fps", type=float, default=6)
+    ap.add_argument("--max-actions", type=int, default=60, help="per task")
     ap.add_argument("--no-kernel", action="store_true", help="skip SecurityKernel (not advised)")
     args = ap.parse_args()
+    if not args.model and not args.demo:
+        ap.error("pass --model provider:model (or --demo)")
 
-    if args.screen:
-        from src.agent.streaming import ScreenFrameSource
-        source = ScreenFrameSource(encode_full=not args.demo)
-    else:
+    if args.no_screen or args.demo:
         source = SyntheticFrameSource([solid_thumb(30)])
+    else:
+        from src.agent.streaming import ScreenFrameSource
+        source = ScreenFrameSource(encode_full=is_vision(args.model))
 
-    policy = demo_policy() if args.demo else model_policy(send_images=args.screen)
-    executor = DesktopExecutor() if args.execute else DryRunExecutor()
+    if args.demo:
+        policy = demo_policy()
+    else:
+        policy = ModelStreamingPolicy(make_complete(args.model),
+                                      send_images=is_vision(args.model))
     kernel = None
     if not args.no_kernel:
         from src.agent.security.security_kernel import SecurityKernel
         kernel = SecurityKernel()
 
-    loop = StreamingAgentLoop(source, policy, executor=executor, gate=SafetyGate(kernel),
-                              confirm=ask_terminal, fps=args.fps, on_event=print_event)
+    term = Terminal()
+    loop = StreamingAgentLoop(
+        source, policy,
+        executor=DesktopExecutor() if args.execute else DryRunExecutor(),
+        gate=SafetyGate(kernel), confirm=term.confirm, fps=args.fps,
+        max_actions=args.max_actions, on_event=print_event,
+        persistent=not args.once, max_seconds=3600 * 8 if not args.once else 900,
+        idle_timeout=20)
 
-    async def speak():
-        for word in args.instruction.split():
-            yield word
-            await asyncio.sleep(1 / max(args.words_per_sec, 0.1))
-
-    print(f"[live_agent] {'EXECUTING' if args.execute else 'dry run'} · "
-          f"{'real screen' if args.screen else 'synthetic screen'} · {args.fps} fps")
-    summary = await loop.run(speak())
+    print(f"[live_agent] {args.model or 'demo'} · "
+          f"{'EXECUTING on this computer' if args.execute else 'dry run (add --execute to act)'}")
+    if args.once:
+        reader = asyncio.create_task(term.read_commands(loop))  # for confirmations
+        summary = await loop.run(args.once)
+        reader.cancel()
+    else:
+        print("Type what you want done. /stop to quit.")
+        reader = asyncio.create_task(term.read_commands(loop))
+        summary = await loop.run()
     print(json.dumps(summary, indent=2))
     return 0
 

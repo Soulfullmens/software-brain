@@ -20,6 +20,8 @@ from .loop import StreamingAgentLoop
 from .policy import (ModelStreamingPolicy, PolicyContext, Rule, ScriptedPolicy,
                      StreamingPolicy, anthropic_vision_complete, parse_actions,
                      router_complete)
+from .models import (anthropic_complete, command_complete, is_vision, make_complete,
+                     openai_compatible_complete)
 from .safety import GateDecision, HumanOverrideMonitor, SafetyGate, deny_all
 
 __all__ = [
@@ -29,4 +31,6 @@ __all__ = [
     "StreamingAgentLoop", "ModelStreamingPolicy", "PolicyContext", "Rule", "ScriptedPolicy",
     "StreamingPolicy", "anthropic_vision_complete", "parse_actions", "router_complete",
     "GateDecision", "HumanOverrideMonitor", "SafetyGate", "deny_all",
+    "anthropic_complete", "command_complete", "is_vision", "make_complete",
+    "openai_compatible_complete",
 ]
