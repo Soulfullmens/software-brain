@@ -1,10 +1,11 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Software Brain: an open-source AI agent that sees your screen and uses your computer for you" width="100%">
+  <img src="assets/banner.jpg" alt="Software Brain: an open-source AI agent that sees your screen and uses your computer for you" width="100%">
 </p>
 
 <p align="center">
-  <b>Tell it what you want. It sees your screen, thinks, and uses your computer for you.</b><br>
-  Open-source · any model (Claude, GPT, Gemini, local Ollama) · runs on your existing Claude subscription · you stay in control
+  <b>Say it. It does it.</b><br>
+  An open-source AI agent that sees your screen and uses your computer for you, while you watch every move.<br>
+  Runs on Claude (including your Claude Code subscription), GPT, Gemini, or free on your PC with Ollama.
 </p>
 
 <p align="center">

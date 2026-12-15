@@ -139,3 +139,4 @@ phase_p_mvp/index/
 # Images used by the README and GitHub social preview
 !assets/*.png
 !assets/*.gif
+!assets/*.jpg
