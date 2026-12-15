@@ -15,7 +15,7 @@ import time
 import traceback
 
 # Ensure we're in the right directory
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(os.path.dirname(os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__)))))
 sys.path.insert(0, ".")
 
 PASS = 0

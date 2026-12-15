@@ -135,3 +135,8 @@ phase_p_mvp/index/
 *_old.py
 *_bak.*
 *.orig
+
+# Images used by the README and GitHub social preview
+!assets/*.png
+!assets/*.gif
+!assets/*.jpg

@@ -18,7 +18,7 @@ Tests:
 """
 import os, sys, time, unittest, tempfile, shutil, json
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__))), 'src'))
 
 from agent.context_memory import ContextMemory
 from agent.jarvis import (
@@ -676,7 +676,7 @@ class TestJarvisCore(unittest.TestCase):
 
 class TestCLI(unittest.TestCase):
     def test_import_cli(self):
-        sys.path.insert(0, os.path.dirname(__file__))
+        sys.path.insert(0, os.path.dirname(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__))))
         import jarvis_cli
         self.assertTrue(hasattr(jarvis_cli, 'main'))
 

@@ -254,5 +254,5 @@ SmartAgent uses a tiny model (1-3B params, 2-6GB) backed by unlimited persistent
 ```bash
 pip install chromadb sentence-transformers
 # Optional: ollama pull phi3:mini
-python demo_smart_agent.py
+python legacy/demo_smart_agent.py
 ```

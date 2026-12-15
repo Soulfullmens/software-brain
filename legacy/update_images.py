@@ -27,7 +27,7 @@ app.add_middleware(
     CORSMiddleware,
 """
 new_mount = """
-static_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "static")
+static_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__)))))), "static")
 os.makedirs(static_dir, exist_ok=True)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 

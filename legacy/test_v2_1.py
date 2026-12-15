@@ -10,7 +10,7 @@ Tests:
 """
 import os, sys, time, unittest, tempfile, shutil, json, math
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__))))))
 
 from jarvis_v2.traceback_parser import (
     parse_terminal_output, has_python_error, ParsedError,

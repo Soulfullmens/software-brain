@@ -1,6 +1,7 @@
+import os
 """Clean module audit - no emoji, file output."""
 import sys, os, json
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.basename(__file__)))))
 
 results = {"ok": [], "fail": [], "tests": {}}
 
