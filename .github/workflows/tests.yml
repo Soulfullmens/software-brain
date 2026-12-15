@@ -46,7 +46,7 @@ jobs:
 
       - name: Run tests
         run: |
-          python -m pytest tests/test_security_kernel.py tests/test_filesystem_jail.py tests/test_shell_tool.py tests/test_llm_router.py -v --tb=short
+          python -m pytest tests/test_security_kernel.py tests/test_filesystem_jail.py tests/test_shell_tool.py tests/test_llm_router.py tests/test_streaming_agent.py -v --tb=short
 
       - name: Coverage report
         run: |

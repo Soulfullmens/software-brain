@@ -44,6 +44,11 @@ voice = [
 ollama = [
     "ollama>=0.1.0",
 ]
+live = [
+    "mss>=9.0.0",
+    "pillow>=10.0.0",
+    "pyautogui>=0.9.54",
+]
 
 [project.scripts]
 software-brain = "smart_agent_server:main"

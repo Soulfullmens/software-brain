@@ -1,0 +1,367 @@
+"""
+StreamingAgentLoop: continuous perceive -> decide -> act.
+
+Four asyncio tasks run at the same time instead of one after another:
+
+    perceive  : capture at ``fps``, diff, keep only the latest changed frame
+    listen    : receive the instruction in chunks (typing / speech-to-text)
+    decide    : wake on any new observation, ask the policy for actions
+    act       : pull actions off a queue, gate them, execute, report back
+
+So the screen keeps being watched while an action runs, the policy can start
+before the instruction is complete, and a slow model call never stalls
+perception. Safety (human override, confirmation pauses, SecurityKernel)
+sits in front of every input action; see ``safety.py``.
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import statistics
+import time
+from collections import deque
+from typing import Any, AsyncIterable, Callable, Deque, Dict, List, Optional, Set, Union
+
+from .events import (Action, ActionKind, ActionResult, Frame, INPUT_KINDS,
+                     InstructionChunk, LoopEvent, LoopEventType, ResultStatus)
+from .executor import ActionExecutor, DryRunExecutor
+from .frames import FrameDiffer, FrameSource
+from .policy import PolicyContext, StreamingPolicy
+from .safety import ConfirmFn, HumanOverrideMonitor, SafetyGate, deny_all
+
+EventHandler = Callable[[LoopEvent], Any]
+InstructionInput = Union[None, str, AsyncIterable[Union[str, InstructionChunk]]]
+
+
+class StreamingAgentLoop:
+    def __init__(self, source: FrameSource, policy: StreamingPolicy,
+                 executor: Optional[ActionExecutor] = None,
+                 gate: Optional[SafetyGate] = None,
+                 confirm: ConfirmFn = deny_all,
+                 fps: float = 10.0,
+                 differ: Optional[FrameDiffer] = None,
+                 override: Optional[HumanOverrideMonitor] = None,
+                 max_actions: int = 200,
+                 max_seconds: float = 600.0,
+                 idle_timeout: float = 5.0,
+                 confirm_timeout: float = 60.0,
+                 max_wait_action: float = 5.0,
+                 on_event: Optional[EventHandler] = None,
+                 keep_events: int = 1000):
+        self.source = source
+        self.policy = policy
+        self.executor = executor or DryRunExecutor()
+        self.gate = gate or SafetyGate()
+        self.confirm = confirm
+        self.period = 1.0 / max(fps, 0.1)
+        self.differ = differ or FrameDiffer()
+        self.override = override or HumanOverrideMonitor(self.executor.cursor_position)
+        self.max_actions = max_actions
+        self.max_seconds = max_seconds
+        self.idle_timeout = idle_timeout
+        self.confirm_timeout = confirm_timeout
+        self.max_wait_action = max_wait_action
+        self.on_event = on_event
+        self.events: Deque[LoopEvent] = deque(maxlen=keep_events)
+
+        # state
+        self.instruction = ""
+        self.instruction_final = False
+        self.latest_frame: Optional[Frame] = None
+        self.history: List[ActionResult] = []
+        self.memo: Dict[str, Any] = {}
+        self.paused = False
+        self.status = "idle"
+
+        self._queue: Deque[Action] = deque()
+        self._queue_ready = asyncio.Event()
+        self._wake = asyncio.Event()
+        self._wake_reasons: Set[str] = set()
+        self._instr_q: "asyncio.Queue[InstructionChunk]" = asyncio.Queue()
+        self._finished = asyncio.Event()
+        self._inflight: Optional[Action] = None
+        self._deciding = False
+        self._last_activity = time.monotonic()
+        self._frames_captured = 0
+        self._frames_emitted = 0
+        self._policy_calls = 0
+        self._policy_ms: List[float] = []
+
+    # ── public control (safe to call from other tasks, UI handlers, voice) ──
+
+    def feed(self, text: str, final: bool = False) -> None:
+        """Push the next piece of the instruction."""
+        self._instr_q.put_nowait(InstructionChunk(text=text, final=final))
+
+    def pause(self, reason: str = "user") -> None:
+        if not self.paused:
+            self.paused = True
+            dropped = self._drop_queue(f"paused: {reason}")
+            self._emit(LoopEventType.PAUSED, reason=reason, dropped=dropped)
+
+    def resume(self) -> None:
+        if self.paused:
+            self.paused = False
+            self.override.sync()   # wherever the human left the cursor is fine
+            self._emit(LoopEventType.RESUMED)
+            self._poke("resume")
+
+    def interrupt(self, reason: str = "user") -> None:
+        """Stop now: drop everything queued and end the run."""
+        dropped = self._drop_queue(f"interrupted: {reason}")
+        self._emit(LoopEventType.INTERRUPTED, reason=reason, dropped=dropped)
+        self._finish("interrupted")
+
+    # ── main entry ──
+
+    async def run(self, instruction: InstructionInput = None) -> Dict[str, Any]:
+        self.status = "running"
+        self._start = time.monotonic()
+        self._emit(LoopEventType.STARTED, fps=round(1 / self.period, 2))
+        tasks = [
+            asyncio.create_task(self._perceive(), name="perceive"),
+            asyncio.create_task(self._listen(), name="listen"),
+            asyncio.create_task(self._decide(), name="decide"),
+            asyncio.create_task(self._act(), name="act"),
+            asyncio.create_task(self._watchdog(), name="watchdog"),
+        ]
+        if isinstance(instruction, str):
+            self.feed(instruction, final=True)
+        elif instruction is not None:
+            tasks.append(asyncio.create_task(self._pump(instruction), name="pump"))
+
+        await self._finished.wait()
+        for t in tasks:
+            t.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for t, r in zip(tasks, results):
+            if isinstance(r, Exception) and not isinstance(r, asyncio.CancelledError):
+                self._emit(LoopEventType.ERROR, task=t.get_name(), error=repr(r))
+        try:
+            await self.source.close()
+        except Exception:
+            pass
+        summary = self.summary()
+        self._emit(LoopEventType.FINISHED, **summary)
+        return summary
+
+    def summary(self) -> Dict[str, Any]:
+        by_status: Dict[str, int] = {}
+        for r in self.history:
+            by_status[r.status.value] = by_status.get(r.status.value, 0) + 1
+        lat = [r.latency_ms for r in self.history
+               if r.status == ResultStatus.EXECUTED and r.action.kind in INPUT_KINDS]
+        return {
+            "status": self.status,
+            "instruction": self.instruction,
+            "actions": by_status,
+            "frames_captured": self._frames_captured,
+            "frames_sent_to_policy": self._frames_emitted,
+            "policy_calls": self._policy_calls,
+            "policy_ms_p50": round(statistics.median(self._policy_ms), 1) if self._policy_ms else None,
+            "action_latency_ms_p50": round(statistics.median(lat), 1) if lat else None,
+            "seconds": round(time.monotonic() - getattr(self, "_start", time.monotonic()), 2),
+        }
+
+    # ── tasks ──
+
+    async def _pump(self, chunks: AsyncIterable[Union[str, InstructionChunk]]) -> None:
+        last_final = False
+        async for c in chunks:
+            chunk = c if isinstance(c, InstructionChunk) else InstructionChunk(text=str(c))
+            last_final = chunk.final
+            self._instr_q.put_nowait(chunk)
+        if not last_final:
+            self._instr_q.put_nowait(InstructionChunk(text="", final=True))
+
+    async def _listen(self) -> None:
+        while True:
+            chunk = await self._instr_q.get()
+            if self.instruction_final and chunk.text.strip():
+                # A new instruction after the last one finished: start a new turn.
+                self.instruction, self.instruction_final = "", False
+            if chunk.text:
+                sep = "" if (not self.instruction or self.instruction.endswith(" ")
+                             or chunk.text.startswith(" ")) else " "
+                self.instruction += sep + chunk.text
+            self.instruction_final = self.instruction_final or chunk.final
+            self._emit(LoopEventType.INSTRUCTION, text=self.instruction,
+                       final=self.instruction_final)
+            self._poke("instruction")
+
+    async def _perceive(self) -> None:
+        while True:
+            t0 = time.monotonic()
+            frame = await self.source.capture()
+            if frame is not None:
+                self._frames_captured += 1
+                out = self.differ.process(frame)
+                if out is not None:
+                    self._frames_emitted += 1
+                    self.latest_frame = out
+                    self._emit(LoopEventType.FRAME, seq=out.seq,
+                               changed=round(out.changed_ratio, 3),
+                               regions=len(out.dirty), keyframe=out.keyframe)
+                    if out.changed_ratio > 0 or not self.history:
+                        self._poke("frame")
+            await asyncio.sleep(max(0.0, self.period - (time.monotonic() - t0)))
+
+    async def _decide(self) -> None:
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            if self.paused or self._finished.is_set():
+                continue
+            if not self.instruction.strip():
+                continue    # nothing asked yet; keep watching
+            reasons, self._wake_reasons = ",".join(sorted(self._wake_reasons)), set()
+            ctx = PolicyContext(instruction=self.instruction,
+                                instruction_final=self.instruction_final,
+                                frame=self.latest_frame,
+                                history=list(self.history),
+                                pending=list(self._queue) + ([self._inflight] if self._inflight else []),
+                                reason=reasons, memo=self.memo)
+            self._deciding = True
+            t0 = time.monotonic()
+            try:
+                actions = await self.policy.step(ctx)
+            except Exception as e:
+                self._emit(LoopEventType.ERROR, task="policy", error=repr(e))
+                actions = []
+            finally:
+                self._deciding = False
+            self._policy_calls += 1
+            self._policy_ms.append((time.monotonic() - t0) * 1000)
+            if self.paused:
+                continue    # human grabbed control while we were thinking
+            seq = self.latest_frame.seq if self.latest_frame else -1
+            for a in actions:
+                a.based_on_frame = seq
+                self._queue.append(a)
+                self._emit(LoopEventType.PLANNED, id=a.id, kind=a.kind.value,
+                           params=a.params, rationale=a.rationale)
+            if actions:
+                self._touch()
+                self._queue_ready.set()
+
+    async def _act(self) -> None:
+        while True:
+            if not self._queue:
+                self._queue_ready.clear()
+                await self._queue_ready.wait()
+                continue
+            action = self._queue.popleft()
+            self._inflight = action
+            try:
+                result = await self._run_one(action)
+            finally:
+                self._inflight = None
+            if result is None:          # DONE
+                return
+            self._record(result)
+            if len([r for r in self.history if r.action.kind in INPUT_KINDS]) >= self.max_actions:
+                self._finish("max_actions")
+                return
+
+    async def _watchdog(self) -> None:
+        while True:
+            await asyncio.sleep(min(0.25, self.idle_timeout / 4))
+            now = time.monotonic()
+            if now - self._start > self.max_seconds:
+                self._drop_queue("time limit")
+                self._finish("timeout")
+                return
+            idle = (self.instruction_final and not self._queue and self._inflight is None
+                    and not self._deciding and not self.paused)
+            if idle and now - self._last_activity > self.idle_timeout:
+                self._finish("idle")
+                return
+
+    # ── helpers ──
+
+    async def _run_one(self, action: Action) -> Optional[ActionResult]:
+        def result(status: ResultStatus, detail: str = "", output: Any = None) -> ActionResult:
+            return ActionResult(action=action, status=status, detail=detail, output=output,
+                                latency_ms=(time.time() - action.created_ts) * 1000)
+
+        if action.kind == ActionKind.DONE:
+            self._record(result(ResultStatus.EXECUTED, str(action.params.get("summary", ""))))
+            self._finish("done")
+            return None
+        if action.kind == ActionKind.WAIT:
+            secs = min(float(action.params.get("seconds", 0.5) or 0), self.max_wait_action)
+            await asyncio.sleep(max(0.0, secs))
+            return result(ResultStatus.EXECUTED, f"waited {secs:.2f}s")
+        if action.kind == ActionKind.ANNOTATE:
+            # Overlays are rendered by the UI from this event; nothing is clicked.
+            return result(ResultStatus.EXECUTED, "annotation shown", dict(action.params))
+
+        # ── input actions: override -> gate -> confirm -> execute ──
+        if self.override.human_took_over():
+            self._emit(LoopEventType.HUMAN_OVERRIDE, id=action.id)
+            self.pause("human moved the mouse")
+            return result(ResultStatus.CANCELLED, "human took control")
+
+        decision = await self.gate.check(action, self.instruction)
+        if not decision.allowed:
+            return result(ResultStatus.BLOCKED, f"[{decision.verdict}] {decision.reason}")
+
+        if decision.needs_confirmation:
+            self._emit(LoopEventType.CONFIRM_REQUIRED, id=action.id, kind=action.kind.value,
+                       params=action.params, reason=decision.reason)
+            try:
+                ok = await asyncio.wait_for(self.confirm(action, decision.reason),
+                                            self.confirm_timeout)
+            except asyncio.TimeoutError:
+                ok = False
+            if not ok:
+                return result(ResultStatus.DECLINED, decision.reason)
+            if self.paused or self._finished.is_set():
+                return result(ResultStatus.CANCELLED, "paused while awaiting confirmation")
+
+        try:
+            out = await self.executor.execute(action)
+        except Exception as e:
+            return result(ResultStatus.FAILED, repr(e))
+        if action.kind in (ActionKind.CLICK, ActionKind.MOVE):
+            self.override.agent_moved_to(action.params.get("x", 0), action.params.get("y", 0))
+        return result(ResultStatus.EXECUTED, decision.reason, out)
+
+    def _record(self, r: ActionResult) -> None:
+        self.history.append(r)
+        self._emit(LoopEventType.ACTION_RESULT, id=r.action.id, kind=r.action.kind.value,
+                   params=r.action.params, status=r.status.value, detail=r.detail,
+                   latency_ms=round(r.latency_ms, 1))
+        self._touch()
+        self._poke("result")
+
+    def _drop_queue(self, why: str) -> int:
+        n = 0
+        while self._queue:
+            a = self._queue.popleft()
+            self.history.append(ActionResult(action=a, status=ResultStatus.CANCELLED, detail=why))
+            n += 1
+        return n
+
+    def _poke(self, reason: str) -> None:
+        self._wake_reasons.add(reason)
+        self._wake.set()
+
+    def _touch(self) -> None:
+        self._last_activity = time.monotonic()
+
+    def _finish(self, status: str) -> None:
+        if not self._finished.is_set():
+            self.status = status
+            self._finished.set()
+
+    def _emit(self, type_: LoopEventType, **data: Any) -> None:
+        ev = LoopEvent(type=type_, data=data)
+        self.events.append(ev)
+        if self.on_event:
+            try:
+                r = self.on_event(ev)
+                if inspect.isawaitable(r):
+                    asyncio.ensure_future(r)
+            except Exception:
+                pass

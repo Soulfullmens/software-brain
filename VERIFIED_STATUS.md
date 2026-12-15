@@ -43,6 +43,23 @@ A file existing is not proof of a feature working. Tests are proof.
 
 ---
 
+## Streaming Computer-Use Loop (`src/agent/streaming/`)
+
+| Claim | Status | Proof |
+|-------|--------|-------|
+| Agent acts on a partial instruction, before the user finishes | VERIFIED | `tests/test_streaming_agent.py::test_acts_before_instruction_is_finished` |
+| Screen capture keeps running while an action executes | VERIFIED | `test_perception_continues_while_action_runs` |
+| Unchanged frames are not re-sent to the policy | VERIFIED | `test_static_screen_is_not_resent_to_policy`, `TestFrameDiffer` |
+| Only one model call in flight; no backlog of stale frames | VERIFIED | `test_only_one_model_call_in_flight` |
+| Human moving the mouse pauses the agent and drops queued actions | VERIFIED | `test_human_mouse_movement_pauses_agent` (simulated cursor) |
+| Send/pay/delete-style actions wait for confirmation; denied by default | VERIFIED | `test_sensitive_action_declined_by_default`, `test_sensitive_action_runs_after_approval` |
+| Desktop input actions pass through `SecurityKernel.check_action` | VERIFIED | `test_kernel_blocks_injected_text`, `test_locked_authority_blocks_input` |
+| Real screen capture (`mss`/`pyautogui`) and real input via `DesktopToolV2` | UNVERIFIED | Needs a display; CI is headless |
+| A vision model plans good actions from live frames | UNVERIFIED | Needs an API key and a benchmark; only a fake model is tested |
+| Sensitive-action detection catches every risky step | UNVERIFIED | Keyword heuristics plus the policy's own `sensitive` flag; not exhaustive |
+
+---
+
 ## Shell Execution
 
 | Claim | Status | Proof |

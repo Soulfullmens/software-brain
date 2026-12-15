@@ -1,0 +1,32 @@
+"""
+Streaming computer-use agent.
+
+A continuous perceive -> decide -> act loop: the screen is watched at a fixed
+frame rate with change detection, the instruction can arrive in pieces, and
+actions run while perception keeps going. Every input action passes a safety
+layer (human override, confirmation pauses, SecurityKernel).
+
+Quick start (dry run, nothing touches your machine)::
+
+    from src.agent.streaming import *
+    loop = StreamingAgentLoop(SyntheticFrameSource([solid_thumb(0)]), my_policy)
+    summary = asyncio.run(loop.run("open the browser"))
+"""
+from .events import (Action, ActionKind, ActionResult, Frame, InstructionChunk,
+                     LoopEvent, LoopEventType, ResultStatus)
+from .executor import ActionExecutor, DesktopExecutor, DryRunExecutor
+from .frames import FrameDiffer, FrameSource, ScreenFrameSource, SyntheticFrameSource, solid_thumb
+from .loop import StreamingAgentLoop
+from .policy import (ModelStreamingPolicy, PolicyContext, Rule, ScriptedPolicy,
+                     StreamingPolicy, anthropic_vision_complete, parse_actions,
+                     router_complete)
+from .safety import GateDecision, HumanOverrideMonitor, SafetyGate, deny_all
+
+__all__ = [
+    "Action", "ActionKind", "ActionResult", "Frame", "InstructionChunk", "LoopEvent",
+    "LoopEventType", "ResultStatus", "ActionExecutor", "DesktopExecutor", "DryRunExecutor",
+    "FrameDiffer", "FrameSource", "ScreenFrameSource", "SyntheticFrameSource", "solid_thumb",
+    "StreamingAgentLoop", "ModelStreamingPolicy", "PolicyContext", "Rule", "ScriptedPolicy",
+    "StreamingPolicy", "anthropic_vision_complete", "parse_actions", "router_complete",
+    "GateDecision", "HumanOverrideMonitor", "SafetyGate", "deny_all",
+]

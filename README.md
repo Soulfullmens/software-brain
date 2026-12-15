@@ -32,6 +32,48 @@ See [`VERIFIED_STATUS.md`](VERIFIED_STATUS.md) for the full table.
 
 ---
 
+## Streaming Computer-Use Agent (`src/agent/streaming/`)
+
+A continuous perceive → decide → act loop, in place of the usual
+"screenshot → wait for model → act → screenshot" cycle. It follows the pattern
+described for real-time computer-use agents (live screen feed, instruction
+streamed in, acting while still listening), built on this repo's own
+`SecurityKernel` and `DesktopToolV2`.
+
+```
+ perceive (N fps) ──► tile diff ──► latest changed frame ─┐
+ listen (instruction chunks, typed or speech-to-text) ────┼──► decide (policy) ──► action queue
+                                                          │                              │
+            results / screen changes wake the policy ◄────┴──── act ◄── safety gate ◄───┘
+```
+
+- **Concurrent stages:** capture, listening, model calls and execution run as
+  separate asyncio tasks, so the screen keeps being watched while an action runs.
+- **Delta frames:** unchanged frames never reach the model; it gets the latest
+  frame plus the changed regions, and only one model call is in flight at a time.
+- **Partial instructions:** the policy is called as words arrive and can take
+  safe first steps before the user finishes.
+- **Safety on every input action:** human mouse movement pauses the agent and
+  drops queued actions; send/pay/delete-style steps wait for confirmation (denied
+  by default); `SecurityKernel` runs its full pipeline, including an injection
+  scan of typed text and the authority levels (LOCKED blocks all input).
+- **Pluggable policy:** `ScriptedPolicy` (macros, tests) or `ModelStreamingPolicy`
+  over any async `complete()` function: Claude vision via `anthropic_vision_complete`,
+  or the text-only `LLMRouter` via `router_complete`.
+
+```bash
+python live_agent.py --demo "open the browser and search for flights"   # offline, dry run
+pip install -e ".[live]"                                               # mss, pillow, pyautogui
+python live_agent.py --screen "open notepad and type hello"            # real screen, dry run
+python live_agent.py --screen --execute "open notepad and type hello"  # drives the desktop
+```
+
+Verified by `tests/test_streaming_agent.py` (18 tests, synthetic frames, no display).
+Not yet verified: live screen capture and real desktop execution, and how well a
+model actually plans from frames. Those need a display and an API key.
+
+---
+
 ## Architecture
 
 ```
