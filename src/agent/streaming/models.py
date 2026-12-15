@@ -35,6 +35,35 @@ from .policy import CompleteFn, ModelStreamingPolicy, StreamFn
 DEFAULT_TIMEOUT = 60.0
 
 
+class ModelAuthError(RuntimeError):
+    """The model refused our credentials. Retrying will not help."""
+
+
+_AUTH_RE = None
+
+
+def is_auth_problem(text: str) -> bool:
+    global _AUTH_RE
+    if _AUTH_RE is None:
+        import re
+        _AUTH_RE = re.compile(
+            r"\b40[13]\b|authenticat|oauth|invalid (?:x-)?api[ _-]?key|not logged in|"
+            r"please (?:run )?/?login|unauthori[sz]ed|permission denied", re.I)
+    return bool(_AUTH_RE.search(text or ""))
+
+
+CLAUDE_CODE_LOGIN_HINT = (
+    "Claude Code is not logged in (or its login expired). In another terminal run "
+    "`claude`, type /login and finish signing in, then type your command here again.")
+
+
+def _raise_http(r: Any, who: str) -> None:
+    if r.status_code in (401, 403):
+        raise ModelAuthError(f"{who} rejected the API key (HTTP {r.status_code}). "
+                             "Check the key in your environment variables.")
+    r.raise_for_status()
+
+
 def image_mime(data: bytes) -> str:
     if data[:3] == b"\xff\xd8\xff":
         return "image/jpeg"
@@ -99,7 +128,7 @@ def anthropic_stream(model: str, api_key: Optional[str] = None, max_tokens: int 
                                 json=body) as r:
                 if r.status_code >= 400:
                     await r.aread()
-                    r.raise_for_status()
+                    _raise_http(r, "Anthropic")
                 async for ev in _sse_data(r):
                     if ev.get("type") == "content_block_delta":
                         d = ev.get("delta", {})
@@ -145,7 +174,7 @@ def openai_compatible_stream(model: str, base_url: str = "https://api.openai.com
                                 json=body) as r:
                 if r.status_code >= 400:
                     await r.aread()
-                    r.raise_for_status()
+                    _raise_http(r, "The model API")
                 async for ev in _sse_data(r):
                     for choice in ev.get("choices") or []:
                         text = (choice.get("delta") or {}).get("content")
@@ -294,7 +323,8 @@ class ClaudeCodeSession:
             except asyncio.TimeoutError:
                 continue
             if not line:
-                raise RuntimeError("Claude Code exited (logged in? run `claude` once)")
+                raise RuntimeError("Claude Code stopped unexpectedly. If this keeps happening, "
+                                   "run `claude` in another terminal to check it works")
             try:
                 m = json.loads(line)
             except json.JSONDecodeError:
@@ -340,8 +370,10 @@ class ClaudeCodeSession:
                     self.last_usage = m.get("usage") or {}
                     self._release(p, not m.get("is_error"))
                     if m.get("is_error"):
-                        raise RuntimeError(
-                            f"Claude Code error: {m.get('result') or m.get('subtype')}")
+                        msg = str(m.get("result") or m.get("subtype"))
+                        if is_auth_problem(msg):
+                            raise ModelAuthError(f"{CLAUDE_CODE_LOGIN_HINT} ({msg[:120]})")
+                        raise RuntimeError(f"Claude Code error: {msg}")
         except (Exception, asyncio.CancelledError):
             if not finished:
                 finished = True

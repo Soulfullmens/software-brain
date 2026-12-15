@@ -155,7 +155,10 @@ def print_event(ev) -> None:
     elif t == "planned":
         print(f"  plan: {d['kind']} {json.dumps(d['params'])}  # {d['rationale']}")
     elif t == "turn_done":
-        print(f"  ✓ done: {d['summary'] or d['instruction']}\n> ", end="", flush=True)
+        mark = "✓ done" if d.get("success", True) else "✗ stopped"
+        print(f"  {mark}: {d['summary'] or d['instruction']}\n> ", end="", flush=True)
+    elif t == "error" and d.get("fatal"):
+        print(f"  ✗ {d['error']}")
     elif t == "human_override":
         print("  ✋ you moved the mouse: agent paused. Type a command or /resume.")
     elif t in ("paused", "resumed", "interrupted", "error"):
@@ -292,4 +295,8 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    try:
+        sys.exit(asyncio.run(main()))
+    except KeyboardInterrupt:
+        print("\n[live_agent] stopped.")
+        sys.exit(130)
