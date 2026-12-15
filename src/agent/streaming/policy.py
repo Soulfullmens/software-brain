@@ -139,6 +139,14 @@ Rules:
 - If a target is small or text is hard to read, zoom first instead of guessing.
   Accuracy beats speed: never click something you are not sure about.
 - If the task is beyond you (complex app, long reasoning, repeated failures), escalate.
+- Finish the user's real goal, not just the first step. "I want to watch X" is done
+  when X is playing; "find me Y" is done when Y is open in front of them. Research
+  when needed: search, open results, compare reviews and forum threads (e.g. Reddit).
+- Use legitimate sources: official sites and stores, streaming services the user is
+  signed in to, free legal options (e.g. YouTube, free-with-ads services). Never use
+  piracy or illegal streaming sites, and avoid sites that demand downloads or
+  installers. If a title is only on a paid service the user is not signed in to,
+  stop and tell them where it is available instead of signing up or paying.
 - Emit "done" only when the task is complete and the instruction is final.
   If you cannot do it, emit "done" with failed: true and say why."""
 
