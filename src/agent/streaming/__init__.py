@@ -14,7 +14,7 @@ Quick start (dry run, nothing touches your machine)::
 """
 from .events import (Action, ActionKind, ActionResult, Frame, InstructionChunk,
                      LoopEvent, LoopEventType, ResultStatus)
-from .executor import ActionExecutor, DesktopExecutor, DryRunExecutor
+from .executor import ActionExecutor, DesktopExecutor, DryRunExecutor, GuideExecutor
 from .frames import FrameDiffer, FrameSource, ScreenFrameSource, SyntheticFrameSource, solid_thumb
 from .loop import StreamingAgentLoop
 from .policy import (ModelStreamingPolicy, PolicyContext, Rule, ScriptedPolicy,

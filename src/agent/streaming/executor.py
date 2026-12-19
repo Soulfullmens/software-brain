@@ -37,6 +37,15 @@ class DryRunExecutor(ActionExecutor):
         return self._cursor
 
 
+class GuideExecutor(DryRunExecutor):
+    """Guide mode: the agent shows and explains, and never touches input."""
+
+    async def execute(self, action: Action) -> Any:
+        out = await super().execute(action)
+        out["guide"] = True
+        return out
+
+
 class DesktopExecutor(ActionExecutor):
     """Drives the real mouse/keyboard through the repo's ``DesktopToolV2``.
 

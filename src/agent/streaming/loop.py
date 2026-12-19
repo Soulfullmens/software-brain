@@ -385,6 +385,8 @@ class StreamingAgentLoop:
             return result(ResultStatus.EXECUTED, f"waited {secs:.2f}s")
         if action.kind == ActionKind.ANNOTATE:
             # Overlays are rendered by the UI from this event; nothing is clicked.
+            self._emit(LoopEventType.ACTION_STARTED, id=action.id, kind=action.kind.value,
+                       params=action.params, rationale=action.rationale)
             return result(ResultStatus.EXECUTED, "annotation shown", dict(action.params))
         if action.kind == ActionKind.ZOOM:
             return result(ResultStatus.EXECUTED, "close-up will be shown next")

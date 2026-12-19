@@ -22,7 +22,7 @@ import sys
 import threading
 from typing import Any, Dict, Optional, Tuple
 
-POINTER_KINDS = ("click", "double_click", "drag", "move")
+POINTER_KINDS = ("click", "double_click", "drag", "move", "annotate")
 
 PROMPT_NOTE = ("A small dark 'Software Brain' status panel (bottom-right) and a red ring may "
                "appear on screen: they are YOUR OWN live display for the user. Ignore them "
@@ -37,6 +37,8 @@ def _short(v: Any, n: int = 60) -> str:
 def describe(kind: str, params: Dict[str, Any]) -> str:
     """One readable line for an action, e.g. 'Click at (640, 80)'."""
     p = params or {}
+    if kind == "annotate":
+        return f"Look here: {p.get('label') or 'this'}"
     if kind in ("click", "double_click", "move"):
         word = {"click": "Click", "double_click": "Double-click", "move": "Move mouse"}[kind]
         btn = p.get("button")
@@ -77,6 +79,9 @@ def target_point(kind: str, params: Dict[str, Any]) -> Optional[Tuple[int, int]]
     if kind not in POINTER_KINDS:
         return None
     try:
+        if kind == "annotate":      # point at the middle of the highlighted box
+            return (int(params["x"]) + int(params.get("w", 0)) // 2,
+                    int(params["y"]) + int(params.get("h", 0)) // 2)
         return int(params["x"]), int(params["y"])
     except (KeyError, TypeError, ValueError):
         return None

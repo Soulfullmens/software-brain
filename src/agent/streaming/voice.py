@@ -12,9 +12,9 @@ Speech-to-text is pluggable (``Transcriber``). ``FasterWhisperTranscriber``
 runs Whisper locally (pip install faster-whisper sounddevice). Spoken
 "stop"/"pause" pause the agent at once; "continue"/"resume" resume it.
 
-Note: this is streaming speech-to-text feeding text to the model, not audio
-tokens going straight into the model as in Skydive. No public Claude or GPT
-vision API takes live audio + video in one stream today.
+Listen modes: "always" (request-like speech only; room chatter is ignored),
+"push" (hold the push-to-talk key, see pushtotalk.py) and "wake" ("hey brain,
+open chrome"). For audio going straight into a realtime model, see live.py.
 """
 from __future__ import annotations
 
@@ -29,13 +29,70 @@ PAUSE_WORDS = {"stop", "pause", "wait", "hold on", "stop stop", "cancel"}
 RESUME_WORDS = {"continue", "resume", "go on", "go ahead", "carry on"}
 
 
+WAKE_WORDS = ("hey brain", "okay brain", "ok brain", "hi brain", "brain")
+
+# Words that start a request to a computer. Used to tell "open chrome" (for the
+# agent) from "yeah I'll call you later" (someone talking in the room).
+COMMAND_VERBS = {
+    "open", "close", "click", "double", "right", "type", "write", "press", "hit", "scroll",
+    "search", "find", "look", "go", "show", "play", "pause", "watch", "start", "launch",
+    "send", "reply", "save", "copy", "paste", "delete", "select", "drag", "move", "zoom",
+    "undo", "redo", "switch", "minimize", "maximize", "read", "check", "apply", "make",
+    "change", "add", "remove", "put", "set", "turn", "fill", "download", "upload", "book",
+    "order", "help", "tell", "explain", "summarize", "research", "note", "remember", "can",
+    "could", "would", "will", "please", "now", "then", "next", "again", "i",
+}
+CHAT_MARKERS = re.compile(
+    r"\b(lol|haha|yeah|yep|nah|okay bye|see you|talk later|love you|my mom|my dad|"
+    r"he said|she said|they said|on the phone|did you eat|how are you)\b", re.I)
+
+
+def strip_wake(text: str, wake_words=WAKE_WORDS) -> Optional[str]:
+    """The request after a wake word, "" for the wake word alone, None if absent."""
+    t = text.strip()
+    low = re.sub(r"[^a-z ]", " ", t.lower())
+    low = re.sub(r"\s+", " ", low).strip()
+    for w in sorted(wake_words, key=len, reverse=True):
+        if low == w:
+            return ""
+        if low.startswith(w + " "):
+            # cut the same number of words from the original text
+            n = len(w.split())
+            rest = t.split(None, n)
+            return rest[n].lstrip(" ,.!?") if len(rest) > n else ""
+    return None
+
+
+def looks_like_command(text: str) -> Optional[bool]:
+    """True: clearly a request. False: clearly chat. None: can't tell."""
+    low = re.sub(r"[^a-z' ]", " ", text.lower()).split()
+    if not low:
+        return False
+    if CHAT_MARKERS.search(text):
+        return False
+    if low[0] in COMMAND_VERBS or (len(low) > 1 and low[0] in ("and", "so") and low[1] in COMMAND_VERBS):
+        return True
+    if any(w in ("computer", "brain", "agent") for w in low[:3]):
+        return True
+    return None
+
+
 class Transcriber:
     def transcribe(self, pcm16: bytes, sample_rate: int) -> str:
         raise NotImplementedError
 
 
 class FasterWhisperTranscriber(Transcriber):
-    def __init__(self, model: str = "base.en", device: str = "auto", compute_type: str = "int8"):
+    """Local Whisper. ``language``: "en", "hi", "ur", "ar"… or None to detect it.
+    ``translate``: whatever you speak comes out as English text, so the agent,
+    its instant commands and its memory all work the same in any language."""
+
+    def __init__(self, model: str = "base.en", device: str = "auto", compute_type: str = "int8",
+                 language: Optional[str] = "en", translate: bool = False):
+        self.language = language
+        self.translate = translate
+        if (language != "en" or translate) and model.endswith(".en"):
+            model = model[:-3]          # English-only models can't hear other languages
         try:
             from faster_whisper import WhisperModel  # type: ignore
         except ImportError as e:  # pragma: no cover - optional dependency
@@ -45,7 +102,8 @@ class FasterWhisperTranscriber(Transcriber):
     def transcribe(self, pcm16: bytes, sample_rate: int) -> str:  # pragma: no cover
         import numpy as np
         audio = np.frombuffer(pcm16, dtype=np.int16).astype(np.float32) / 32768.0
-        segments, _ = self.model.transcribe(audio, language="en", beam_size=1,
+        segments, _ = self.model.transcribe(audio, language=self.language, beam_size=1,
+                                            task="translate" if self.translate else "transcribe",
                                             vad_filter=False, without_timestamps=True)
         return " ".join(s.text.strip() for s in segments).strip()
 
@@ -65,7 +123,32 @@ class VoiceListener:
                  energy_threshold: float = 500.0, silence_ms: int = 700,
                  partial_every: float = 0.8, min_speech_ms: int = 250,
                  clock=time.monotonic, adaptive: bool = True,
-                 noise_ratio: float = 2.5, min_threshold: float = 120.0):
+                 noise_ratio: float = 2.5, min_threshold: float = 120.0,
+                 mode: str = "always", wake_words=WAKE_WORDS, wake_window: float = 8.0,
+                 addressee: Any = None, on_speech_start: Any = None, on_heard: Any = None,
+                 mute_while: Any = None):
+        """``mode``: "always" (every request-like utterance), "push" (only while
+        the push-to-talk key is held: see :meth:`set_talking`), or "wake" (only
+        utterances that start with a wake word, e.g. "hey brain, open chrome").
+
+        ``addressee``: optional ``async (text) -> bool`` asked when an utterance
+        in "always" mode can't be told apart from room chatter.
+        ``on_speech_start``: called when you start talking (stops spoken replies).
+        ``on_heard``: called with (text, accepted) for every final utterance."""
+        if mode not in ("always", "push", "wake"):
+            raise ValueError(f"unknown listen mode {mode!r}")
+        self.mode = mode
+        self.wake_words = wake_words
+        self.wake_window = wake_window
+        self.addressee = addressee
+        self.on_speech_start = on_speech_start
+        self.on_heard = on_heard
+        self._talking = False          # push-to-talk key held
+        self._armed_until = 0.0        # wake word said alone: listen for the next utterance
+        self.muted = False
+        # () -> bool, e.g. speaker.speaking: don't hear the agent's own voice
+        self.mute_while = mute_while
+        self.ignored = 0
         self.loop = loop
         self.transcriber = transcriber
         self.sample_rate = sample_rate
@@ -102,10 +185,48 @@ class VoiceListener:
     async def _transcribe(self, pcm: bytes) -> str:
         return (await asyncio.to_thread(self.transcriber.transcribe, pcm, self.sample_rate)).strip()
 
+    # ── push-to-talk ──
+    def set_talking(self, down: bool) -> None:
+        """Push-to-talk key pressed (True) or released (False)."""
+        if down and not self._talking:
+            self._talking = True
+            self._speaking = True
+            self._buf.clear()
+            self._last_partial = self._last_voice = self.clock()
+            if self.on_speech_start:
+                self.on_speech_start()
+        elif not down and self._talking:
+            self._talking = False
+            self._speaking = False
+            pcm = bytes(self._buf)
+            self._buf.clear()
+            if self._seconds(len(pcm)) >= self.min_speech_s:
+                asyncio.ensure_future(self._final(pcm))
+
+    # ── deciding what was meant for the agent ──
+    def _armed(self) -> bool:
+        return self.clock() < self._armed_until
+
+    def _request_in(self, text: str) -> Optional[str]:
+        """The part of ``text`` meant for the agent (partial or final), or None."""
+        if self.mode == "push":
+            return text
+        if self.mode == "wake":
+            rest = strip_wake(text, self.wake_words)
+            if rest is None:
+                return text if self._armed() else None
+            return rest
+        return text if looks_like_command(text) is not False else None
+
     async def _partial(self, pcm: bytes) -> None:
         text = await self._transcribe(pcm)
-        if text and self._speaking:
-            self.loop.feed(text, final=False, replace=True)
+        if not text or not self._speaking:
+            return
+        req = self._request_in(text)
+        # In "always" mode only clear requests start early; unclear ones wait
+        # for the final transcript (and the addressee check).
+        if req and (self.mode != "always" or looks_like_command(req)):
+            self.loop.feed(req, final=False, replace=True)
 
     async def _final(self, pcm: bytes) -> None:
         if self._partial_task and not self._partial_task.done():
@@ -115,15 +236,54 @@ class VoiceListener:
             return
         self.utterances += 1
         words = re.sub(r"[^a-z ]", "", text.lower()).strip()
-        if words in PAUSE_WORDS:
-            self.loop.pause("voice: " + words)
-        elif words in RESUME_WORDS:
+        bare = strip_wake(text, self.wake_words)
+        bare_words = re.sub(r"[^a-z ]", "", (bare if bare is not None else text).lower()).strip()
+        # "stop" always works, wake word or not: it's the safe direction.
+        if words in PAUSE_WORDS or bare_words in PAUSE_WORDS:
+            self._heard(text, True)
+            self.loop.pause("voice: " + bare_words)
+            return
+        if self.mode == "wake" and bare == "":
+            self._armed_until = self.clock() + self.wake_window
+            self._heard(text, True)
+            return
+        req = self._request_in(text)
+        if req and self.mode == "always" and looks_like_command(req) is None and self.addressee:
+            try:
+                if not await self.addressee(req):
+                    req = None
+            except Exception:
+                pass            # if the check fails, fall back to listening
+        if not req:
+            self.ignored += 1
+            self._heard(text, False)
+            return
+        self._armed_until = 0.0
+        self._heard(req, True)
+        if re.sub(r"[^a-z ]", "", req.lower()).strip() in RESUME_WORDS:
             self.loop.resume()
         else:
-            self.loop.feed(text, final=True, replace=True)
+            self.loop.feed(req, final=True, replace=True)
+
+    def _heard(self, text: str, accepted: bool) -> None:
+        if self.on_heard:
+            try:
+                self.on_heard(text, accepted)
+            except Exception:
+                pass
 
     async def process(self, block: bytes) -> None:
         now = self.clock()
+        if self.mode == "push":
+            if self._talking:
+                self._buf.extend(block)
+                if (now - self._last_partial >= self.partial_every
+                        and (self._partial_task is None or self._partial_task.done())):
+                    self._last_partial = now
+                    self._partial_task = asyncio.ensure_future(self._partial(bytes(self._buf)))
+            return
+        if self.muted or (self.mute_while is not None and self.mute_while()):
+            return
         level = rms(block)
         if self.adaptive:
             if not self._speaking and level < self.threshold:     # clearly not speech
@@ -137,6 +297,8 @@ class VoiceListener:
                 self._speaking = True
                 self._buf.clear()
                 self._last_partial = now
+                if self.on_speech_start:
+                    self.on_speech_start()
             self._last_voice = now
         if not self._speaking:
             return

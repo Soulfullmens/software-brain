@@ -231,6 +231,21 @@ async def main() -> int:
     ap.add_argument("--once", metavar="TASK", help="run one task and exit")
     ap.add_argument("--voice", action="store_true", help="talk to it (faster-whisper + mic)")
     ap.add_argument("--whisper-model", default="base.en")
+    ap.add_argument("--listen", choices=("push", "wake", "always"),
+                    help="with --voice: push = hold Ctrl+Space to talk (default when available), "
+                         "wake = start with 'hey brain', always = any request-like speech")
+    ap.add_argument("--ptt-key", default="ctrl+space", help="push-to-talk keys, e.g. ctrl+space, f8")
+    ap.add_argument("--voice-language", default="en",
+                    help="the language you speak: en, hi, ur, ar, es, fr… or 'auto'")
+    ap.add_argument("--speak", action="store_true",
+                    help="say answers out loud (your computer's own voice, offline)")
+    ap.add_argument("--guide", action="store_true",
+                    help="guide mode: it points and explains on screen, and never clicks")
+    ap.add_argument("--live", metavar="SPEC",
+                    help="realtime voice + screen model, e.g. gemini-live:gemini-live-1 "
+                         "or openai-realtime:gpt-realtime (see src/agent/streaming/live.py)")
+    ap.add_argument("--duplex", action="store_true",
+                    help="Live mode with headphones: talk over the model (no echo muting)")
     ap.add_argument("--camera", action="store_true",
                     help="webcam hand tracking: point at things, open palm = pause")
     ap.add_argument("--camera-index", type=int, default=0)
@@ -294,7 +309,11 @@ async def main() -> int:
         from src.agent.streaming import ScreenFrameSource
         source = ScreenFrameSource(encode_full=vision, full_max_width=STRONG_IMAGE_WIDTH)
 
-    executor = DesktopExecutor() if args.execute else DryRunExecutor()
+    if args.guide:
+        from src.agent.streaming import GuideExecutor
+        executor = GuideExecutor()
+    else:
+        executor = DesktopExecutor() if args.execute else DryRunExecutor()
     kernel = None
     if not args.no_kernel:
         from src.agent.security.security_kernel import SecurityKernel
@@ -314,8 +333,23 @@ async def main() -> int:
             overlay = None
 
     killswitch = None
+    speaker = None
+    if args.speak:
+        from src.agent.streaming.speaker import Speaker
+        speaker = Speaker()
+        if not speaker.available:
+            print("[live_agent] (--speak: no speech voice found; Linux: sudo apt install espeak-ng)")
+            speaker = None
 
     def on_event(ev) -> None:
+        if speaker is not None:
+            t, d = ev.type.value, ev.data
+            if t == "turn_done" and d.get("summary"):
+                speaker.say(str(d["summary"]))
+            elif t == "confirm_required":
+                speaker.say("I need your yes or no in the terminal.")
+            elif t == "action_result" and d.get("kind") == "note" and args.guide:
+                speaker.say(str((d.get("params") or {}).get("text", "")))
         if (killswitch is not None and ev.type.value == "action_started"
                 and is_agent_esc(str(ev.data.get("kind", "")), ev.data.get("params") or {})):
             killswitch.agent_pressing()      # the agent's own Esc must not count
@@ -357,6 +391,9 @@ async def main() -> int:
     if overlay is not None:
         from src.agent.streaming.overlay import PROMPT_NOTE
         loop.memo["overlay"] = PROMPT_NOTE      # in case capture exclusion isn't supported
+    if args.guide:
+        from src.agent.streaming.guide import GUIDE_NOTE
+        loop.memo["mode"] = GUIDE_NOTE
 
     names = "demo" if args.demo else (fast_spec if fast_spec == strong_spec
                                       else f"fast={fast_spec} strong={strong_spec} mode={args.mode}")
@@ -367,12 +404,11 @@ async def main() -> int:
         if h.session is not None:
             print(f"[live_agent] starting Claude Code ({h.spec})…")
             await h.session.warm_up(SYSTEM_PROMPT)
-    if args.voice:
-        from src.agent.streaming.voice import FasterWhisperTranscriber, VoiceListener, run_microphone
-        print(f"[live_agent] loading speech model {args.whisper_model}…")
-        listener = VoiceListener(loop, FasterWhisperTranscriber(args.whisper_model))
-        background.append(asyncio.create_task(run_microphone(listener)))
-        print("[live_agent] listening: just talk. Say 'stop' to pause.")
+    if args.voice and not args.live:
+        background.append(asyncio.create_task(start_voice(args, loop, session, speaker)))
+    if args.live:
+        background.append(asyncio.create_task(start_live(args, loop, source, executor, gate,
+                                                         term.confirm)))
     if args.camera:
         from src.agent.streaming.gestures import (Calibrator, GestureController,
                                                   PointerMapper, run_camera)
@@ -397,6 +433,7 @@ async def main() -> int:
         aloop = asyncio.get_running_loop()
         killswitch = EscKillSwitch(lambda: aloop.call_soon_threadsafe(
             lambda: (print("\n  ■ Esc twice: stopped. Type a new command or /resume."),
+                     speaker.stop() if speaker else None,
                      loop.pause("Esc pressed twice"))))
         if killswitch.start():
             print("[live_agent] emergency stop: press Esc twice")
@@ -425,6 +462,85 @@ async def main() -> int:
         summary["model_usage"] = router.usage()
     print(json.dumps(summary, indent=2))
     return 0
+
+
+async def start_voice(args, loop, session, speaker) -> None:
+    """Microphone -> local speech-to-text -> the agent, in the chosen listen mode."""
+    from src.agent.streaming.voice import FasterWhisperTranscriber, VoiceListener, run_microphone
+    lang = None if args.voice_language == "auto" else args.voice_language
+    translate = lang != "en"            # any language in, English requests out
+    print(f"[live_agent] loading speech model {args.whisper_model}…")
+    transcriber = await asyncio.to_thread(FasterWhisperTranscriber, args.whisper_model,
+                                          language=lang, translate=translate)
+    mode = args.listen
+    ptt = None
+    if mode in (None, "push"):
+        from src.agent.streaming.pushtotalk import PushToTalk
+        holder = {}
+        aio = asyncio.get_running_loop()
+        ptt = PushToTalk(lambda down: aio.call_soon_threadsafe(holder["l"].set_talking, down),
+                         combo=args.ptt_key)
+        if ptt.start():
+            mode = "push"
+        else:
+            if mode == "push":
+                print("[live_agent] (push-to-talk needs: pip install pynput) using the wake word")
+            ptt, mode = None, "wake"
+
+    addressee = None
+    fast = session.handles.get("fast")
+    if mode == "always" and fast is not None:
+        async def addressee(text: str) -> bool:      # "is this speech meant for me?"
+            reply = await fast.complete(
+                "You decide if speech picked up by a microphone is a request to a computer "
+                "assistant. Answer only yes or no.", f"Speech: {text!r}", None)
+            return reply.strip().lower().startswith("y")
+
+    def heard(text: str, accepted: bool) -> None:
+        print(f"  🎙 {'heard' if accepted else 'ignored (not for me)'}: {text}")
+
+    listener = VoiceListener(loop, transcriber, mode=mode, addressee=addressee,
+                             on_speech_start=speaker.stop if speaker else None,
+                             mute_while=(lambda: speaker.speaking) if speaker else None,
+                             on_heard=heard)
+    if ptt is not None:
+        holder["l"] = listener
+    how = {"push": f"hold {args.ptt_key} and talk", "wake": "say 'hey brain' and then your request",
+           "always": "just talk (room chatter is ignored)"}[mode]
+    print(f"[live_agent] listening ({args.voice_language}): {how}. Say 'stop' to pause.")
+    try:
+        await run_microphone(listener)
+    finally:
+        if ptt is not None:
+            ptt.stop()
+
+
+async def start_live(args, loop, source, executor, gate, confirm) -> None:
+    """Live mode: one realtime model hears you, sees the screen and acts as you talk."""
+    from src.agent.streaming.live import (AudioPlayer, LiveSession, WebSocketTransport,
+                                          make_provider, run_live)
+    try:
+        provider = make_provider(args.live)
+        transport = await WebSocketTransport(provider.url(), provider.headers()).connect()
+        player = AudioPlayer(provider.out_rate)
+    except Exception as e:
+        print(f"  ✗ Live mode could not start: {e}")
+        return
+    live = LiveSession(provider, transport, source, executor, gate, confirm,
+                       dry_run=not args.execute,
+                       task=lambda text: loop.feed(text, final=True, replace=True),
+                       play=player.play, stop_audio=player.clear,
+                       paused=lambda: loop.paused, duplex=args.duplex)
+    print(f"[live_agent] Live mode on ({provider.name}): just talk. Your voice and screen "
+          f"stream to {provider.name} while it's on."
+          + ("" if args.duplex else " The mic mutes while it speaks (use --duplex with headphones)."))
+    try:
+        await run_live(live)
+    except Exception as e:
+        print(f"  ✗ Live mode stopped: {e}")
+    finally:
+        player.close()
+        print(f"[live_agent] Live mode off · {live.stats}")
 
 
 if __name__ == "__main__":

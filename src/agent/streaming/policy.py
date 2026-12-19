@@ -401,6 +401,9 @@ class ModelStreamingPolicy(StreamingPolicy):
         note = ctx.memo.get("overlay") if ctx.memo else None
         if note:
             lines.append(note)
+        mode = ctx.memo.get("mode") if ctx.memo else None
+        if mode:
+            lines.append(mode)
         known = ctx.memo.get("knowledge") if ctx.memo else None
         if known:
             lines.append(known)

@@ -119,8 +119,19 @@ flowchart LR
   doesn't ask twice.
 - **Live view.** An on-screen panel shows what it's doing and why, and a ring marks every click a moment
   before it happens.
-- **Voice in.** `--voice` transcribes on your own computer (faster-whisper) and starts acting on partial
-  sentences. Say "stop" to pause.
+- **Talk to it, three ways.** `--voice` turns speech into text on your own computer (faster-whisper) and
+  starts acting on half-finished sentences. Hold **Ctrl+Space** to talk (default), say **"hey brain, …"**
+  (`--listen wake`), or just talk (`--listen always`): a filter, with a quick check by the fast model when
+  it's unsure, ignores room chatter and the TV. "Stop" always works.
+- **It talks back.** `--speak` says answers out loud with your computer's own voice: offline, free, no key.
+  Start talking and it goes quiet; it never hears itself as a command.
+- **Speak any language.** `--voice-language hi` (or `auto`): say it in Hindi, Spanish, Arabic…, and it is
+  understood as an English request.
+- **Live mode.** `--live gemini-live:gemini-live-1` connects a realtime voice model that hears you, watches
+  the screen as video and acts while you talk. Talk over it and it stops. Every action still passes the
+  same safety gate and confirmations. OpenAI Realtime works too (`--live openai-realtime:gpt-realtime`).
+- **Guide mode.** `--guide` points at things on screen and explains each step, and never clicks. Good for
+  learning an app, or for checking what it would do.
 - **Point and say.** `--camera` tracks your hand: point at something and say "click that".
 - **Use it from other agents.** An [MCP server](#use-it-from-other-agents-mcp) lets Claude Code, Cursor or
   Claude Desktop see your screen and act through the same safety gate.
@@ -138,6 +149,13 @@ flowchart LR
 | `--execute` | really click and type (without it: dry run) |
 | `--once "task"` | run one task and exit |
 | `--voice` | talk to it (local speech-to-text) |
+| `--listen push\|wake\|always` | hold Ctrl+Space (default), say "hey brain", or just talk |
+| `--ptt-key COMBO` | change the push-to-talk keys, e.g. `ctrl+alt` or `f8` |
+| `--voice-language CODE` | speak in another language (`hi`, `es`, `auto`…) |
+| `--speak` | say answers out loud |
+| `--live SPEC` | realtime voice + screen model (`gemini-live:…`, `openai-realtime:…`) |
+| `--duplex` | Live mode with headphones: talk over the model |
+| `--guide` | point and explain on screen, never click |
 | `--camera` | point at the screen with your webcam |
 | `--resume FILE` | your resume (.docx, .pdf, .txt), read once and remembered |
 | `--demo` | scripted dry run with no model |
@@ -216,6 +234,7 @@ milliseconds. That's why it gets faster the more it remembers.
 | Screen | a new screenshot every step | continuous; the model is only called on changes |
 | Actions | after the whole reply arrives | each one as soon as it's written |
 | Simple commands | a model call each | instant, no model |
+| Voice | type, or one vendor's voice | local speech-to-text, push-to-talk, wake word, any language, or a realtime Live model |
 | Repeated tasks | from scratch every time | replayed from memory |
 | Models | usually one vendor | any, including free local models |
 | You see | logs | a live panel and a ring before every click |
@@ -224,7 +243,9 @@ milliseconds. That's why it gets faster the more it remembers.
 
 - **To the model you choose:** screenshots (JPEG), your request, and a short history of the last actions.
   With `ollama:` nothing leaves your computer at all.
-- **Voice:** turned into text on your computer. Only the text goes to the model.
+- **Voice:** turned into text on your computer. Only the text goes to the model. Spoken replies are made
+  on your computer too.
+- **Live mode** (`--live`, off unless you ask): your voice and screen stream to that provider while it's on.
 - **Camera:** processed on your computer. Only the point you're aiming at is sent.
 - **Memory** (skills, facts, notes, job applications) stays in `~/.software-brain` on your computer.
 - **Research questions** (`ask_ai`) send only the question, never your resume or screen.
@@ -252,8 +273,9 @@ milliseconds. That's why it gets faster the more it remembers.
 **Does it work on Windows?** Yes. It was built and first run on Windows 11. macOS and Linux work too; on
 macOS, allow your terminal under Screen Recording and Accessibility.
 
-**Is it as fast as agents built on a model trained for live video?** No. Each decision is still one model
-call of about 1–3 seconds. It closes the gap by needing that call less often.
+**Is it as fast as agents built on a model trained for live video?** In normal mode each decision is one
+model call of about 1–3 seconds, made less often. Live mode (`--live`) uses a realtime model that takes your
+voice and screen as streams, which is the same idea; how fast it feels depends on that provider.
 
 **Will it do things I didn't ask for?** It acts only on your requests, asks before sensitive steps, and
 stops the moment you touch the mouse. Start with dry run and watch the first runs.
@@ -266,9 +288,11 @@ stops the moment you touch the mouse. Start with dry run and watch the first run
 - [x] Streaming loop, any model, fast/strong tiers, instant commands, memory
 - [x] Live panel, voice, hand pointing, Esc-twice stop
 - [x] MCP server, `--doctor`, one-line installers
+- [x] Push-to-talk, wake word, chatter filter, spoken replies, any spoken language
+- [x] Live mode (realtime voice + screen model) and Guide mode
 - [ ] Demo videos and a v0.1 release
-- [ ] A desktop app with push-to-talk (no terminal needed)
-- [ ] Non-English typing everywhere, more instant commands
+- [ ] A desktop app (no terminal needed)
+- [ ] Background mode: act inside an app without moving your mouse
 - [ ] Public latency benchmarks
 
 ## More in this repository
