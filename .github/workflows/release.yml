@@ -1,10 +1,14 @@
 name: Desktop app
 
 # Builds the desktop app for Windows, macOS and Linux. Push a tag like v0.2.0 to
-# publish a GitHub Release with the downloads; run it by hand to just get the files.
+# publish a GitHub Release with the downloads. Pull requests and manual runs only
+# build and smoke-test it (the files are kept as workflow artifacts).
 on:
   push:
     tags: ["v*"]
+  pull_request:            # build (don't publish) when the app or its packaging changes
+    paths: ["app.py", "live_agent.py", "packaging/**", "src/agent/streaming/**",
+            ".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:
