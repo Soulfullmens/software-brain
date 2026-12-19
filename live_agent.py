@@ -27,6 +27,7 @@ While it runs:
   /usage                tokens used so far     /pause /resume /stop
   y / n                 answer a confirmation for a sensitive step
   move the mouse        pauses the agent at once; slam it into a corner = hard stop
+  Esc Esc               (with --execute) press Esc twice within a second: stop now
 """
 import argparse
 import asyncio
@@ -42,6 +43,7 @@ from src.agent.streaming import (SYSTEM_PROMPT, Action, ActionKind, DesktopExecu
                                  ScriptedPolicy, StreamingAgentLoop, SyntheticFrameSource,
                                  TieredPolicy, make_model, solid_thumb)
 from src.agent.streaming.assistant import Assistant
+from src.agent.streaming.killswitch import EscKillSwitch, is_agent_esc
 from src.agent.streaming.knowledge import Knowledge
 from src.agent.streaming.ownwindow import OwnTerminal, make_dpi_aware
 
@@ -222,6 +224,8 @@ async def main() -> int:
     ap.add_argument("--model", help="one model for everything (same as --fast X --strong X)")
     ap.add_argument("--mode", default="auto", choices=TieredPolicy.MODES)
     ap.add_argument("--demo", action="store_true", help="no model: scripted offline demo")
+    ap.add_argument("--doctor", action="store_true", help="check this computer's setup and exit")
+    ap.add_argument("--ping", action="store_true", help="with --doctor: also test the claude login")
     ap.add_argument("--execute", action="store_true", help="really move the mouse / type")
     ap.add_argument("--no-screen", action="store_true", help="don't capture the real screen")
     ap.add_argument("--once", metavar="TASK", help="run one task and exit")
@@ -252,6 +256,9 @@ async def main() -> int:
     ap.add_argument("--max-actions", type=int, default=60, help="per task")
     ap.add_argument("--no-kernel", action="store_true", help="skip SecurityKernel (not advised)")
     args = ap.parse_args()
+    if args.doctor:
+        from src.agent.streaming.doctor import main as doctor_main
+        return doctor_main(ping=args.ping)
     global NOTES_PATH
     NOTES_PATH = args.notes
     fast_spec = args.fast or args.model
@@ -306,7 +313,12 @@ async def main() -> int:
             print("[live_agent] (live panel unavailable: tkinter or display missing)")
             overlay = None
 
+    killswitch = None
+
     def on_event(ev) -> None:
+        if (killswitch is not None and ev.type.value == "action_started"
+                and is_agent_esc(str(ev.data.get("kind", "")), ev.data.get("params") or {})):
+            killswitch.agent_pressing()      # the agent's own Esc must not count
         print_event(ev)
         if overlay is not None:
             overlay.on_event(ev)
@@ -381,6 +393,17 @@ async def main() -> int:
                                    print("  ✓ calibrated and saved")))))
         print("[live_agent] camera on: point at things and say 'click that'; "
               "open palm = pause" + ("; pinch = click" if args.air_mouse else ""))
+    if args.execute:
+        aloop = asyncio.get_running_loop()
+        killswitch = EscKillSwitch(lambda: aloop.call_soon_threadsafe(
+            lambda: (print("\n  ■ Esc twice: stopped. Type a new command or /resume."),
+                     loop.pause("Esc pressed twice"))))
+        if killswitch.start():
+            print("[live_agent] emergency stop: press Esc twice")
+        else:
+            killswitch = None
+            print("[live_agent] (Esc-twice stop unavailable: pip install pynput; "
+                  "moving the mouse still stops it)")
     background.append(asyncio.create_task(term.read_commands(loop)))  # commands + confirmations
     try:
         if args.once:
@@ -393,6 +416,8 @@ async def main() -> int:
             t.cancel()
         if overlay is not None:
             overlay.close()
+        if killswitch is not None:
+            killswitch.stop()
         await session.close()
         if advisor_handle is not None:
             await advisor_handle.close()
