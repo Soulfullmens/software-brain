@@ -385,6 +385,8 @@ class StreamingAgentLoop:
             return result(ResultStatus.EXECUTED, f"waited {secs:.2f}s")
         if action.kind == ActionKind.ANNOTATE:
             # Overlays are rendered by the UI from this event; nothing is clicked.
+            self._emit(LoopEventType.ACTION_STARTED, id=action.id, kind=action.kind.value,
+                       params=action.params, rationale=action.rationale)
             return result(ResultStatus.EXECUTED, "annotation shown", dict(action.params))
         if action.kind == ActionKind.ZOOM:
             return result(ResultStatus.EXECUTED, "close-up will be shown next")
@@ -444,7 +446,11 @@ class StreamingAgentLoop:
             out = await self.executor.execute(action)
         except Exception as e:
             return result(ResultStatus.FAILED, repr(e))
-        if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.MOVE):
+        background = isinstance(out, dict) and bool(out.get("background"))
+        if background:
+            pass        # Background mode: the real pointer never moved
+        elif action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.MOVE,
+                             ActionKind.CLICK_ELEMENT) and "x" in action.params:
             self.override.agent_moved_to(action.params.get("x", 0), action.params.get("y", 0))
         elif action.kind == ActionKind.DRAG:
             self.override.agent_moved_to(action.params.get("to_x", 0), action.params.get("to_y", 0))

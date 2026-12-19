@@ -182,7 +182,10 @@ class ScreenFrameSource(FrameSource):
 
     def __init__(self, monitor: int = 1, encode_full: bool = False,
                  full_max_width: int = 1280, image_format: str = "jpeg",
-                 jpeg_quality: int = 70):
+                 jpeg_quality: int = 70, region_fn=None):
+        # Private mode: region_fn() -> (x, y, w, h) of the one window to capture,
+        # or None to send a blank frame (the app isn't in front).
+        self.region_fn = region_fn
         self.encode_full = encode_full
         self.full_max_width = full_max_width
         # JPEG at q70 is typically 5-10x smaller than PNG for a desktop, which
@@ -213,6 +216,16 @@ class ScreenFrameSource(FrameSource):
 
     def _grab(self):
         from PIL import Image
+        if self.region_fn is not None:
+            r = self.region_fn()
+            if r is None:
+                return Image.new("RGB", (max(64, self.width // 2), max(36, self.height // 2)))
+            x, y, w, h = (int(v) for v in r)
+            if self._sct is not None:
+                shot = self._sct.grab({"left": x, "top": y, "width": max(1, w), "height": max(1, h)})
+                return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            import pyautogui  # type: ignore
+            return pyautogui.screenshot(region=(x, y, w, h))
         if self._sct is not None:
             shot = self._sct.grab(self._sct.monitors[self._monitor])
             return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")

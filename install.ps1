@@ -44,7 +44,7 @@ if (-not (Test-Path $VenvPy)) {
 }
 Say "Installing the live agent's packages"
 & $VenvPy -m pip install --quiet --upgrade pip
-& $VenvPy -m pip install --quiet httpx mss pillow pyautogui pyperclip pynput
+& $VenvPy -m pip install --quiet httpx mss pillow pyautogui pyperclip pynput uiautomation
 
 Say 'Checking this computer'
 & $VenvPy live_agent.py --doctor

@@ -490,6 +490,9 @@ def make_model(spec: str, transport: Any = None, **kw) -> ModelHandle:
     if provider in ("claude-code", "claudecode", "cc"):
         s = ClaudeCodeSession(model=rest or None, **kw)
         return ModelHandle(spec, stream=s.stream, complete=s.complete, session=s)
+    if provider in ("chatgpt", "codex"):
+        from .chatgpt import chatgpt_complete
+        return ModelHandle(spec, complete=chatgpt_complete(rest or None))
     if not rest:
         raise ValueError(f"model spec must look like provider:model, got {spec!r}")
     if provider in ("anthropic", "claude"):

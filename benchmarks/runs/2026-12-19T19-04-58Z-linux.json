@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-19T19:04:58Z",
+  "machine": {
+    "os": "Linux 6.18.44-fc-v3140",
+    "python": "3.13.18",
+    "cpu": "x86_64",
+    "cores": 4
+  },
+  "results": {
+    "instant_command_ms": {
+      "median": 0.636,
+      "p95": 0.979,
+      "n": 30
+    },
+    "first_action_ms": {
+      "median": 518.941,
+      "p95": 525.051,
+      "n": 30
+    },
+    "full_reply_ms": {
+      "median": 1255.0,
+      "p95": 1255.0,
+      "n": 1
+    },
+    "gate_check_ms": {
+      "median": 0.004,
+      "p95": 0.007,
+      "n": 2000
+    },
+    "gate_kernel_ms": {
+      "median": 0.125,
+      "p95": 0.173,
+      "n": 200
+    },
+    "frame_diff_ms": {
+      "median": 0.075,
+      "p95": 0.818,
+      "n": 2000
+    },
+    "parser_chunk_ms": {
+      "median": 0.001,
+      "p95": 0.005,
+      "n": 1953
+    },
+    "element_find_ms": {
+      "median": 0.984,
+      "p95": 1.434,
+      "n": 2000
+    },
+    "speech_to_text_ms": {
+      "median": 325.612,
+      "p95": 343.88,
+      "n": 10
+    }
+  }
+}

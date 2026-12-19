@@ -38,6 +38,7 @@ CORE = [("httpx", "httpx", "talking to model APIs"),
 OPTIONAL = [("pynput", "pynput", "Esc twice = emergency stop", "live"),
             ("faster_whisper", "faster-whisper", "voice (--voice)", "live-voice"),
             ("sounddevice", "sounddevice", "microphone (--voice)", "live-voice"),
+            ("websockets", "websockets", "Live mode (--live)", "live-voice"),
             ("mediapipe", "mediapipe", "hand pointing (--camera)", "live-camera"),
             ("cv2", "opencv-python", "webcam (--camera)", "live-camera"),
             ("docx", "python-docx", "reading/tailoring .docx resumes", "live-jobs"),
@@ -124,6 +125,27 @@ def check_claude_cli(ping: bool = False,
                  optional=True)
 
 
+def check_chatgpt(status: Optional[Callable[[], Optional[bool]]] = None) -> Check:
+    from .chatgpt import login_status
+    st = (status or login_status)()
+    name = "ChatGPT plan (chatgpt:)"
+    if st is None:
+        return Check("Models", name, False, "the Codex CLI is not installed",
+                     "npm i -g @openai/codex, then python live_agent.py --login chatgpt", optional=True)
+    if st:
+        return Check("Models", name, True, "signed in through the Codex CLI", optional=True)
+    return Check("Models", name, False, "not signed in",
+                 "python live_agent.py --login chatgpt", optional=True)
+
+
+def check_uiautomation(platform: str = sys.platform, has: Callable[[str], bool] = None) -> Optional[Check]:
+    if not platform.startswith("win"):
+        return None
+    ok = (has or _has)("uiautomation")
+    return Check("Optional", "uiautomation", ok, "reads app buttons; Background mode",
+                 "" if ok else "pip install uiautomation", optional=True)
+
+
 def check_keys(env: Dict[str, str] = os.environ) -> List[Check]:
     return [Check("Models", name, bool(env.get(name)),
                   f"set, for {use}" if env.get(name) else f"not set (needed only for {use})",
@@ -151,6 +173,13 @@ def check_ollama(get: Optional[Callable[[str], List[str]]] = None) -> Check:
                  optional=True)
 
 
+def check_speaker(command=None) -> Check:
+    from .speaker import speech_command
+    cmd = command if command is not None else speech_command()
+    return Check("Optional", "spoken replies", bool(cmd), "--speak",
+                 "" if cmd else "Linux: sudo apt install espeak-ng", optional=True)
+
+
 def check_home(home: Optional[str] = None) -> Check:
     home = home or os.path.join(os.path.expanduser("~"), ".software-brain")
     try:
@@ -167,7 +196,12 @@ def check_home(home: Optional[str] = None) -> Check:
 def run_checks(ping: bool = False) -> List[Check]:
     checks = [check_python(), check_home(), check_screen()]
     checks += check_packages()
+    checks.append(check_speaker())
+    ui = check_uiautomation()
+    if ui is not None:
+        checks.append(ui)
     checks.append(check_claude_cli(ping))
+    checks.append(check_chatgpt())
     checks += check_keys()
     checks.append(check_ollama())
     return checks
@@ -177,6 +211,8 @@ def suggest(checks: List[Check]) -> str:
     by = {c.name: c for c in checks}
     if by.get("Claude Code (claude-code:)") and by["Claude Code (claude-code:)"].ok:
         return "python live_agent.py --model claude-code:haiku"
+    if by.get("ChatGPT plan (chatgpt:)") and by["ChatGPT plan (chatgpt:)"].ok:
+        return "python live_agent.py --model chatgpt:"
     if by.get("ANTHROPIC_API_KEY") and by["ANTHROPIC_API_KEY"].ok:
         return "python live_agent.py --fast anthropic:claude-haiku-5-5 --strong anthropic:claude-sonnet-5-5"
     if by.get("GEMINI_API_KEY") and by["GEMINI_API_KEY"].ok or by.get("GOOGLE_API_KEY") and by["GOOGLE_API_KEY"].ok:

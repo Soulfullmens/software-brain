@@ -165,6 +165,8 @@ KERNEL_COMMAND = {
     ActionKind.KEY: "key_press",
     ActionKind.SCROLL: "scroll",
     ActionKind.MOVE: "move_mouse",
+    ActionKind.CLICK_ELEMENT: "click",
+    ActionKind.SET_TEXT: "type_text",
 }
 
 
@@ -189,7 +191,7 @@ class SafetyGate:
     def is_sensitive(self, action: Action, instruction: str = "") -> Optional[str]:
         if action.sensitive:
             return "policy marked this action as sensitive"
-        if action.kind == ActionKind.TYPE:
+        if action.kind in (ActionKind.TYPE, ActionKind.SET_TEXT):
             secret = find_secret(str(action.params.get("text", "")))
             if secret:
                 return f"about to type what looks like {secret}"
@@ -199,9 +201,11 @@ class SafetyGate:
         if title and is_download_window(title) and not _is_close_key(action):
             return f"download/installer window in focus: {title[:60]!r}"
         text = " ".join(str(v) for v in action.params.values())
-        if action.kind == ActionKind.TYPE and SENSITIVE_WORDS.search(action.rationale or ""):
+        if action.kind in (ActionKind.TYPE, ActionKind.SET_TEXT) and \
+                SENSITIVE_WORDS.search(action.rationale or ""):
             return f"typing for a sensitive step: {action.rationale}"
-        if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.KEY):
+        if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.KEY,
+                           ActionKind.CLICK_ELEMENT):
             target = f"{action.rationale} {action.params.get('label', '')} {text}"
             m = SENSITIVE_WORDS.search(target)
             if m:
@@ -221,7 +225,7 @@ class SafetyGate:
         why = ("that is the agent's own control terminal, where the user talks to it; "
                "switch to the app you need first (launch it, alt+tab, or its taskbar icon)")
         try:
-            if action.kind in (ActionKind.TYPE, ActionKind.KEY):
+            if action.kind in (ActionKind.TYPE, ActionKind.KEY, ActionKind.SET_TEXT):
                 key = str(action.params.get("key", "")).lower().replace(" ", "")
                 if action.kind == ActionKind.KEY and key in SWITCH_KEYS:
                     return None
@@ -258,7 +262,8 @@ class SafetyGate:
         if self.kernel is not None:
             command = KERNEL_COMMAND[action.kind]
             params: Dict[str, Any] = dict(action.params)
-            scan = str(params.get("text", "")) if action.kind == ActionKind.TYPE else ""
+            scan = str(params.get("text", "")) if action.kind in (ActionKind.TYPE,
+                                                                  ActionKind.SET_TEXT) else ""
             # check_action may block on the operator queue; keep the event loop free.
             result = await asyncio.to_thread(
                 self.kernel.check_action, self.tool_name, command, params,

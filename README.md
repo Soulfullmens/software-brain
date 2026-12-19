@@ -31,7 +31,14 @@ commands, and never sends a screenshot when nothing on screen changed.
 
 ## Install
 
-**Windows** (PowerShell):
+**Desktop app** (no terminal needed): download it for Windows, macOS or Linux from
+[Releases](https://github.com/Soulfullmens/software-brain/releases), unzip and open **SoftwareBrain**.
+The builds aren't code-signed yet: on Windows click *More info → Run anyway*; on macOS right-click the app
+and choose *Open*. From source, run `python app.py`.
+
+<p align="center"><img src="assets/desktop-app.png" alt="The Software Brain desktop app: model pickers, switches for real clicks, Background mode, voice, spoken replies, Guide and hand pointing, a live log of every step, and a box to type what you want done." width="88%"></p>
+
+**Terminal, Windows** (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/Soulfullmens/software-brain/master/install.ps1 | iex
@@ -119,8 +126,32 @@ flowchart LR
   doesn't ask twice.
 - **Live view.** An on-screen panel shows what it's doing and why, and a ring marks every click a moment
   before it happens.
-- **Voice in.** `--voice` transcribes on your own computer (faster-whisper) and starts acting on partial
-  sentences. Say "stop" to pause.
+- **Talk to it, three ways.** `--voice` turns speech into text on your own computer (faster-whisper) and
+  starts acting on half-finished sentences. Hold **Ctrl+Space** to talk (default), say **"hey brain, …"**
+  (`--listen wake`), or just talk (`--listen always`): a filter, with a quick check by the fast model when
+  it's unsure, ignores room chatter and the TV. "Stop" always works.
+- **It talks back.** `--speak` says answers out loud with your computer's own voice: offline, free, no key.
+  Start talking and it goes quiet; it never hears itself as a command.
+- **Speak any language.** `--voice-language hi` (or `auto`): say it in Hindi, Spanish, Arabic…, and it is
+  understood as an English request.
+- **Live mode.** `--live gemini-live:gemini-live-1` connects a realtime voice model that hears you, watches
+  the screen as video and acts while you talk. Talk over it and it stops. Every action still passes the
+  same safety gate and confirmations. OpenAI Realtime works too (`--live openai-realtime:gpt-realtime`).
+- **Reads the app, not just the pixels.** On Windows it reads the front app's buttons, fields and links
+  through UI Automation and can press "Save" by name (`click_element`) instead of guessing coordinates.
+  When a name isn't found, it falls back to the screenshot.
+- **Background mode.** `--background` presses buttons and fills fields through the app itself, so your
+  mouse stays where it is and you can keep working (Windows).
+- **Private mode.** `--private Notepad` captures only that app's window. Anything else on your screen is
+  never seen; when another window is in front, the frame is blank.
+- **Full-duplex voice.** `--live gemini-live:gemini-live-duplex-1` listens while it talks, so you can
+  interrupt it mid-sentence (use headphones).
+- **On-device speech models.** `--speech-models` lists them, `--install-speech-model small` downloads
+  one: from 75 MB (fast, English) to 3 GB (most accurate, 99 languages). Your voice never leaves the computer.
+- **Measured, not claimed.** [BENCHMARKS.md](BENCHMARKS.md) is rendered from raw runs committed in
+  `benchmarks/runs/`; run `python benchmarks/bench_speed.py` on your own machine.
+- **Guide mode.** `--guide` points at things on screen and explains each step, and never clicks. Good for
+  learning an app, or for checking what it would do.
 - **Point and say.** `--camera` tracks your hand: point at something and say "click that".
 - **Use it from other agents.** An [MCP server](#use-it-from-other-agents-mcp) lets Claude Code, Cursor or
   Claude Desktop see your screen and act through the same safety gate.
@@ -138,6 +169,18 @@ flowchart LR
 | `--execute` | really click and type (without it: dry run) |
 | `--once "task"` | run one task and exit |
 | `--voice` | talk to it (local speech-to-text) |
+| `--listen push\|wake\|always` | hold Ctrl+Space (default), say "hey brain", or just talk |
+| `--ptt-key COMBO` | change the push-to-talk keys, e.g. `ctrl+alt` or `f8` |
+| `--voice-language CODE` | speak in another language (`hi`, `es`, `auto`…) |
+| `--speak` | say answers out loud |
+| `--live SPEC` | realtime voice + screen model (`gemini-live:…`, `openai-realtime:…`) |
+| `--duplex` | Live mode with headphones: talk over the model |
+| `--guide` | point and explain on screen, never click |
+| `--background` | press buttons and type without moving your mouse (Windows) |
+| `--private APP` | capture only the window whose title contains APP |
+| `--no-a11y` | don't read the app's buttons and fields (screenshots only) |
+| `--login chatgpt` | sign in once to use your ChatGPT plan (`chatgpt:`) |
+| `--speech-models` | list on-device speech models (`--install-speech-model NAME`, `--remove-speech-model NAME`) |
 | `--camera` | point at the screen with your webcam |
 | `--resume FILE` | your resume (.docx, .pdf, .txt), read once and remembered |
 | `--demo` | scripted dry run with no model |
@@ -188,6 +231,7 @@ steps come back as "needs the user".
 | Spec | Brain | Needs | Sees the screen |
 |---|---|---|---|
 | `claude-code[:haiku\|sonnet\|opus]` | your Claude Code subscription | `claude` installed and logged in | yes |
+| `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key | the [Codex CLI](https://github.com/openai/codex), then `--login chatgpt` (one click in the app) | yes |
 | `anthropic:<model>` | Claude API | `ANTHROPIC_API_KEY` | yes |
 | `openai:<model>` | OpenAI API | `OPENAI_API_KEY` | yes |
 | `gemini:<model>` | Gemini API | `GEMINI_API_KEY` | yes |
@@ -216,6 +260,10 @@ milliseconds. That's why it gets faster the more it remembers.
 | Screen | a new screenshot every step | continuous; the model is only called on changes |
 | Actions | after the whole reply arrives | each one as soon as it's written |
 | Simple commands | a model call each | instant, no model |
+| Finding a button | guesses pixels | by name from the app's structure, pixels as a fallback |
+| Your mouse | taken over | Background mode leaves it free |
+| Privacy | the whole screen | Private mode: one app only |
+| Voice | type, or one vendor's voice | local speech-to-text, push-to-talk, wake word, any language, or a realtime Live model |
 | Repeated tasks | from scratch every time | replayed from memory |
 | Models | usually one vendor | any, including free local models |
 | You see | logs | a live panel and a ring before every click |
@@ -224,7 +272,12 @@ milliseconds. That's why it gets faster the more it remembers.
 
 - **To the model you choose:** screenshots (JPEG), your request, and a short history of the last actions.
   With `ollama:` nothing leaves your computer at all.
-- **Voice:** turned into text on your computer. Only the text goes to the model.
+- **Voice:** turned into text on your computer. Only the text goes to the model. Spoken replies are made
+  on your computer too.
+- **App structure** (Windows): button and field names of the app in front go to the model as a short
+  list, alongside the screenshot.
+- **Private mode** (`--private APP`): only that app's window is captured and sent.
+- **Live mode** (`--live`, off unless you ask): your voice and screen stream to that provider while it's on.
 - **Camera:** processed on your computer. Only the point you're aiming at is sent.
 - **Memory** (skills, facts, notes, job applications) stays in `~/.software-brain` on your computer.
 - **Research questions** (`ask_ai`) send only the question, never your resume or screen.
@@ -252,23 +305,30 @@ milliseconds. That's why it gets faster the more it remembers.
 **Does it work on Windows?** Yes. It was built and first run on Windows 11. macOS and Linux work too; on
 macOS, allow your terminal under Screen Recording and Accessibility.
 
-**Is it as fast as agents built on a model trained for live video?** No. Each decision is still one model
-call of about 1–3 seconds. It closes the gap by needing that call less often.
+**Is it as fast as agents built on a model trained for live video?** In normal mode each decision is one
+model call of about 1–3 seconds, made less often. Live mode (`--live`) uses a realtime model that takes your
+voice and screen as streams, which is the same idea; how fast it feels depends on that provider.
 
 **Will it do things I didn't ask for?** It acts only on your requests, asks before sensitive steps, and
 stops the moment you touch the mouse. Start with dry run and watch the first runs.
 
-**Can I use my ChatGPT or Claude chat subscription?** Your Claude Code subscription works through
-`claude-code:`. Check your provider's terms for automated use.
+**Can I use my ChatGPT or Claude subscription instead of an API key?** Yes. `claude-code:` uses your
+Claude Code plan and `chatgpt:` your ChatGPT plan (through the Codex CLI, locked down to answering only:
+no shell, apps, browser or plugins). Both count against your plan's limits. Check your provider's terms for
+automated use. Live mode is the one feature that always needs a key (Gemini or OpenAI).
 
 ## Roadmap
 
 - [x] Streaming loop, any model, fast/strong tiers, instant commands, memory
 - [x] Live panel, voice, hand pointing, Esc-twice stop
 - [x] MCP server, `--doctor`, one-line installers
-- [ ] Demo videos and a v0.1 release
-- [ ] A desktop app with push-to-talk (no terminal needed)
-- [ ] Non-English typing everywhere, more instant commands
+- [x] Push-to-talk, wake word, chatter filter, spoken replies, any spoken language
+- [x] Live mode (realtime voice + screen model) and Guide mode
+- [x] Desktop app for Windows, macOS and Linux; sign in with ChatGPT or Claude in one click
+- [x] App-structure targeting, Background mode and Private mode (Windows first)
+- [x] Full-duplex Live voice, downloadable on-device speech models, published benchmarks
+- [ ] Demo videos and code-signed releases
+- [ ] App-structure targeting and Background mode on macOS and Linux
 - [ ] Public latency benchmarks
 
 ## More in this repository
