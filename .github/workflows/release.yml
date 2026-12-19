@@ -1,0 +1,76 @@
+name: Desktop app
+
+# Builds the desktop app for Windows, macOS and Linux. Push a tag like v0.2.0 to
+# publish a GitHub Release with the downloads; run it by hand to just get the files.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: SoftwareBrain-windows.zip
+          - os: macos-latest
+            asset: SoftwareBrain-macos.dmg
+          - os: ubuntu-latest
+            asset: SoftwareBrain-linux.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller httpx mss pillow pyautogui pyperclip pynput websockets \
+            sounddevice faster-whisper pyyaml requests python-dotenv pydantic
+          if [ "$RUNNER_OS" = "Windows" ]; then pip install uiautomation; fi
+      - name: Build
+        run: python packaging/build_app.py
+      - name: Smoke test the bundled agent
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then BIN=dist/SoftwareBrain.app/Contents/MacOS/SoftwareBrain
+          elif [ "$RUNNER_OS" = "Windows" ]; then BIN=dist/SoftwareBrain/SoftwareBrain.exe
+          else BIN=dist/SoftwareBrain/SoftwareBrain; fi
+          (sleep 8) | "$BIN" --agent --demo --no-screen --once "open notepad"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/SoftwareBrain -DestinationPath ${{ matrix.asset }}
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: hdiutil create -volname SoftwareBrain -srcfolder dist/SoftwareBrain.app -ov -format UDZO ${{ matrix.asset }}
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf ${{ matrix.asset }} -C dist SoftwareBrain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" \
+            --title "Software Brain $GITHUB_REF_NAME" --generate-notes

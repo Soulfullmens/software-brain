@@ -446,7 +446,11 @@ class StreamingAgentLoop:
             out = await self.executor.execute(action)
         except Exception as e:
             return result(ResultStatus.FAILED, repr(e))
-        if action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.MOVE):
+        background = isinstance(out, dict) and bool(out.get("background"))
+        if background:
+            pass        # Background mode: the real pointer never moved
+        elif action.kind in (ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.MOVE,
+                             ActionKind.CLICK_ELEMENT) and "x" in action.params:
             self.override.agent_moved_to(action.params.get("x", 0), action.params.get("y", 0))
         elif action.kind == ActionKind.DRAG:
             self.override.agent_moved_to(action.params.get("to_x", 0), action.params.get("to_y", 0))

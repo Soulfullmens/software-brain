@@ -31,7 +31,14 @@ commands, and never sends a screenshot when nothing on screen changed.
 
 ## Install
 
-**Windows** (PowerShell):
+**Desktop app** (no terminal needed): download it for Windows, macOS or Linux from
+[Releases](https://github.com/Soulfullmens/software-brain/releases), unzip and open **SoftwareBrain**.
+The builds aren't code-signed yet: on Windows click *More info → Run anyway*; on macOS right-click the app
+and choose *Open*. From source, run `python app.py`.
+
+<p align="center"><img src="assets/desktop-app.png" alt="The Software Brain desktop app: model pickers, switches for real clicks, Background mode, voice, spoken replies, Guide and hand pointing, a live log of every step, and a box to type what you want done." width="88%"></p>
+
+**Terminal, Windows** (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/Soulfullmens/software-brain/master/install.ps1 | iex
@@ -130,6 +137,19 @@ flowchart LR
 - **Live mode.** `--live gemini-live:gemini-live-1` connects a realtime voice model that hears you, watches
   the screen as video and acts while you talk. Talk over it and it stops. Every action still passes the
   same safety gate and confirmations. OpenAI Realtime works too (`--live openai-realtime:gpt-realtime`).
+- **Reads the app, not just the pixels.** On Windows it reads the front app's buttons, fields and links
+  through UI Automation and can press "Save" by name (`click_element`) instead of guessing coordinates.
+  When a name isn't found, it falls back to the screenshot.
+- **Background mode.** `--background` presses buttons and fills fields through the app itself, so your
+  mouse stays where it is and you can keep working (Windows).
+- **Private mode.** `--private Notepad` captures only that app's window. Anything else on your screen is
+  never seen; when another window is in front, the frame is blank.
+- **Full-duplex voice.** `--live gemini-live:gemini-live-duplex-1` listens while it talks, so you can
+  interrupt it mid-sentence (use headphones).
+- **On-device speech models.** `--speech-models` lists them, `--install-speech-model small` downloads
+  one: from 75 MB (fast, English) to 3 GB (most accurate, 99 languages). Your voice never leaves the computer.
+- **Measured, not claimed.** [BENCHMARKS.md](BENCHMARKS.md) is rendered from raw runs committed in
+  `benchmarks/runs/`; run `python benchmarks/bench_speed.py` on your own machine.
 - **Guide mode.** `--guide` points at things on screen and explains each step, and never clicks. Good for
   learning an app, or for checking what it would do.
 - **Point and say.** `--camera` tracks your hand: point at something and say "click that".
@@ -156,6 +176,11 @@ flowchart LR
 | `--live SPEC` | realtime voice + screen model (`gemini-live:…`, `openai-realtime:…`) |
 | `--duplex` | Live mode with headphones: talk over the model |
 | `--guide` | point and explain on screen, never click |
+| `--background` | press buttons and type without moving your mouse (Windows) |
+| `--private APP` | capture only the window whose title contains APP |
+| `--no-a11y` | don't read the app's buttons and fields (screenshots only) |
+| `--login chatgpt` | sign in once to use your ChatGPT plan (`chatgpt:`) |
+| `--speech-models` | list on-device speech models (`--install-speech-model NAME`, `--remove-speech-model NAME`) |
 | `--camera` | point at the screen with your webcam |
 | `--resume FILE` | your resume (.docx, .pdf, .txt), read once and remembered |
 | `--demo` | scripted dry run with no model |
@@ -206,6 +231,7 @@ steps come back as "needs the user".
 | Spec | Brain | Needs | Sees the screen |
 |---|---|---|---|
 | `claude-code[:haiku\|sonnet\|opus]` | your Claude Code subscription | `claude` installed and logged in | yes |
+| `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key | the [Codex CLI](https://github.com/openai/codex), then `--login chatgpt` (one click in the app) | yes |
 | `anthropic:<model>` | Claude API | `ANTHROPIC_API_KEY` | yes |
 | `openai:<model>` | OpenAI API | `OPENAI_API_KEY` | yes |
 | `gemini:<model>` | Gemini API | `GEMINI_API_KEY` | yes |
@@ -234,6 +260,9 @@ milliseconds. That's why it gets faster the more it remembers.
 | Screen | a new screenshot every step | continuous; the model is only called on changes |
 | Actions | after the whole reply arrives | each one as soon as it's written |
 | Simple commands | a model call each | instant, no model |
+| Finding a button | guesses pixels | by name from the app's structure, pixels as a fallback |
+| Your mouse | taken over | Background mode leaves it free |
+| Privacy | the whole screen | Private mode: one app only |
 | Voice | type, or one vendor's voice | local speech-to-text, push-to-talk, wake word, any language, or a realtime Live model |
 | Repeated tasks | from scratch every time | replayed from memory |
 | Models | usually one vendor | any, including free local models |
@@ -245,6 +274,9 @@ milliseconds. That's why it gets faster the more it remembers.
   With `ollama:` nothing leaves your computer at all.
 - **Voice:** turned into text on your computer. Only the text goes to the model. Spoken replies are made
   on your computer too.
+- **App structure** (Windows): button and field names of the app in front go to the model as a short
+  list, alongside the screenshot.
+- **Private mode** (`--private APP`): only that app's window is captured and sent.
 - **Live mode** (`--live`, off unless you ask): your voice and screen stream to that provider while it's on.
 - **Camera:** processed on your computer. Only the point you're aiming at is sent.
 - **Memory** (skills, facts, notes, job applications) stays in `~/.software-brain` on your computer.
@@ -280,8 +312,10 @@ voice and screen as streams, which is the same idea; how fast it feels depends o
 **Will it do things I didn't ask for?** It acts only on your requests, asks before sensitive steps, and
 stops the moment you touch the mouse. Start with dry run and watch the first runs.
 
-**Can I use my ChatGPT or Claude chat subscription?** Your Claude Code subscription works through
-`claude-code:`. Check your provider's terms for automated use.
+**Can I use my ChatGPT or Claude subscription instead of an API key?** Yes. `claude-code:` uses your
+Claude Code plan and `chatgpt:` your ChatGPT plan (through the Codex CLI, locked down to answering only:
+no shell, apps, browser or plugins). Both count against your plan's limits. Check your provider's terms for
+automated use. Live mode is the one feature that always needs a key (Gemini or OpenAI).
 
 ## Roadmap
 
@@ -290,9 +324,11 @@ stops the moment you touch the mouse. Start with dry run and watch the first run
 - [x] MCP server, `--doctor`, one-line installers
 - [x] Push-to-talk, wake word, chatter filter, spoken replies, any spoken language
 - [x] Live mode (realtime voice + screen model) and Guide mode
-- [ ] Demo videos and a v0.1 release
-- [ ] A desktop app (no terminal needed)
-- [ ] Background mode: act inside an app without moving your mouse
+- [x] Desktop app for Windows, macOS and Linux; sign in with ChatGPT or Claude in one click
+- [x] App-structure targeting, Background mode and Private mode (Windows first)
+- [x] Full-duplex Live voice, downloadable on-device speech models, published benchmarks
+- [ ] Demo videos and code-signed releases
+- [ ] App-structure targeting and Background mode on macOS and Linux
 - [ ] Public latency benchmarks
 
 ## More in this repository

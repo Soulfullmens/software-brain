@@ -51,6 +51,7 @@ live = [
     "pyperclip>=1.8.0",
     "pynput>=1.7.6",
     "httpx>=0.25.0",
+    "uiautomation>=2.0.18; sys_platform == 'win32'",
 ]
 live-camera = [
     "mediapipe>=0.10.0",

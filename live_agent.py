@@ -230,7 +230,12 @@ async def main() -> int:
     ap.add_argument("--no-screen", action="store_true", help="don't capture the real screen")
     ap.add_argument("--once", metavar="TASK", help="run one task and exit")
     ap.add_argument("--voice", action="store_true", help="talk to it (faster-whisper + mic)")
-    ap.add_argument("--whisper-model", default="base.en")
+    ap.add_argument("--whisper-model", default="base.en",
+                    help="on-device speech model (see --speech-models)")
+    ap.add_argument("--speech-models", action="store_true",
+                    help="list on-device speech models and which are installed")
+    ap.add_argument("--install-speech-model", metavar="NAME")
+    ap.add_argument("--remove-speech-model", metavar="NAME")
     ap.add_argument("--listen", choices=("push", "wake", "always"),
                     help="with --voice: push = hold Ctrl+Space to talk (default when available), "
                          "wake = start with 'hey brain', always = any request-like speech")
@@ -246,6 +251,14 @@ async def main() -> int:
                          "or openai-realtime:gpt-realtime (see src/agent/streaming/live.py)")
     ap.add_argument("--duplex", action="store_true",
                     help="Live mode with headphones: talk over the model (no echo muting)")
+    ap.add_argument("--background", action="store_true",
+                    help="act inside apps without moving your mouse (Windows)")
+    ap.add_argument("--private", metavar="APP",
+                    help="capture only the window whose title contains APP, e.g. --private Notepad")
+    ap.add_argument("--no-a11y", action="store_true",
+                    help="don't read the app's buttons and fields (screenshots only)")
+    ap.add_argument("--login", choices=["chatgpt"],
+                    help="sign in once, e.g. --login chatgpt to use your ChatGPT plan (chatgpt:)")
     ap.add_argument("--camera", action="store_true",
                     help="webcam hand tracking: point at things, open palm = pause")
     ap.add_argument("--camera-index", type=int, default=0)
@@ -271,6 +284,26 @@ async def main() -> int:
     ap.add_argument("--max-actions", type=int, default=60, help="per task")
     ap.add_argument("--no-kernel", action="store_true", help="skip SecurityKernel (not advised)")
     args = ap.parse_args()
+    if args.speech_models or args.install_speech_model or args.remove_speech_model:
+        from src.agent.streaming import speech_models as sm
+        try:
+            if args.install_speech_model:
+                print(f"Downloading {args.install_speech_model}… (once; it stays on this computer)")
+                print("Installed at", sm.install(args.install_speech_model))
+            if args.remove_speech_model:
+                print("Removed." if sm.remove(args.remove_speech_model) else "It wasn't installed.")
+            if args.speech_models:
+                print(sm.table())
+        except Exception as e:
+            print(f"✗ {e}")
+            return 1
+        return 0
+    if args.login == "chatgpt":
+        from src.agent.streaming.chatgpt import login
+        rc = login()
+        print("Signed in. Use it with: python live_agent.py --model chatgpt:" if rc == 0
+              else "Sign-in did not finish.")
+        return rc
     if args.doctor:
         from src.agent.streaming.doctor import main as doctor_main
         return doctor_main(ping=args.ping)
@@ -303,17 +336,29 @@ async def main() -> int:
     if not args.no_instant:
         policy = InstantPolicy(policy)
 
+    from src.agent.streaming.a11y import (A11yBackend, A11yExecutor, PrivateExecutor,
+                                          PrivateWindow, make_backend)
+    backend = A11yBackend() if (args.no_a11y or args.demo or args.no_screen) else make_backend()
+    private = PrivateWindow(args.private, backend.window_rect) if args.private else None
     if args.no_screen or args.demo:
         source = SyntheticFrameSource([solid_thumb(30)])
     else:
         from src.agent.streaming import ScreenFrameSource
-        source = ScreenFrameSource(encode_full=vision, full_max_width=STRONG_IMAGE_WIDTH)
+        source = ScreenFrameSource(encode_full=vision, full_max_width=STRONG_IMAGE_WIDTH,
+                                   region_fn=private.region if private else None)
 
     if args.guide:
         from src.agent.streaming import GuideExecutor
         executor = GuideExecutor()
     else:
         executor = DesktopExecutor() if args.execute else DryRunExecutor()
+    if args.background and not backend.can_background:
+        print("[live_agent] (Background mode needs Windows for now; using the real mouse)")
+    executor = A11yExecutor(executor, backend, background=args.background and backend.can_background,
+                            dry_run=not args.execute or args.guide)
+    if private is not None:
+        executor = PrivateExecutor(executor, private)
+        print(f"[live_agent] Private mode: only the '{args.private}' window is captured")
     kernel = None
     if not args.no_kernel:
         from src.agent.security.security_kernel import SecurityKernel
@@ -381,6 +426,7 @@ async def main() -> int:
     assistant = Assistant(knowledge, ask_user=term.ask,
                           advisor=advisor_handle.complete if advisor_handle else None,
                           dry_run=not args.execute)
+    background = []
     loop = StreamingAgentLoop(
         source, policy, executor=executor, gate=gate, confirm=term.confirm, fps=args.fps,
         max_actions=args.max_actions, on_event=on_event,
@@ -395,11 +441,12 @@ async def main() -> int:
         from src.agent.streaming.guide import GUIDE_NOTE
         loop.memo["mode"] = GUIDE_NOTE
 
+    if backend.available:
+        background.append(asyncio.create_task(refresh_elements(loop, backend, private)))
     names = "demo" if args.demo else (fast_spec if fast_spec == strong_spec
                                       else f"fast={fast_spec} strong={strong_spec} mode={args.mode}")
     print(f"[live_agent] {names} · "
           f"{'EXECUTING on this computer' if args.execute else 'dry run (add --execute to act)'}")
-    background = []
     for h in {id(h): h for h in session.handles.values()}.values():
         if h.session is not None:
             print(f"[live_agent] starting Claude Code ({h.spec})…")
@@ -515,6 +562,25 @@ async def start_voice(args, loop, session, speaker) -> None:
             ptt.stop()
 
 
+async def refresh_elements(loop, backend, private=None, every: float = 1.0) -> None:
+    """Keeps the list of the front app's buttons and fields fresh for the model."""
+    from src.agent.streaming.a11y import summarize
+    last, ticks = None, 0
+    while True:
+        ticks += 1
+        try:
+            if private is not None and not private.front:
+                loop.memo["a11y"], last = "", None          # Private mode: app not in front
+            else:
+                title = await asyncio.to_thread(backend.foreground_title)
+                if title != last or ticks % 5 == 0:         # new window, or every 5 s
+                    els = await asyncio.to_thread(backend.elements)
+                    loop.memo["a11y"], last = summarize(els, title), title
+        except Exception:
+            pass
+        await asyncio.sleep(every)
+
+
 async def start_live(args, loop, source, executor, gate, confirm) -> None:
     """Live mode: one realtime model hears you, sees the screen and acts as you talk."""
     from src.agent.streaming.live import (AudioPlayer, LiveSession, WebSocketTransport,
@@ -522,7 +588,8 @@ async def start_live(args, loop, source, executor, gate, confirm) -> None:
     try:
         provider = make_provider(args.live)
         transport = await WebSocketTransport(provider.url(), provider.headers()).connect()
-        player = AudioPlayer(provider.out_rate)
+        duplex_model = getattr(provider, "full_duplex", False) and "duplex" in args.live
+        player = AudioPlayer(provider.out_rate, max_seconds=1.5 if duplex_model else 0.0)
     except Exception as e:
         print(f"  ✗ Live mode could not start: {e}")
         return
@@ -530,10 +597,11 @@ async def start_live(args, loop, source, executor, gate, confirm) -> None:
                        dry_run=not args.execute,
                        task=lambda text: loop.feed(text, final=True, replace=True),
                        play=player.play, stop_audio=player.clear,
-                       paused=lambda: loop.paused, duplex=args.duplex)
+                       paused=lambda: loop.paused, duplex=args.duplex or duplex_model)
     print(f"[live_agent] Live mode on ({provider.name}): just talk. Your voice and screen "
           f"stream to {provider.name} while it's on."
-          + ("" if args.duplex else " The mic mutes while it speaks (use --duplex with headphones)."))
+          + (" Full duplex: use headphones so it doesn't hear itself." if (args.duplex or duplex_model)
+             else " The mic mutes while it speaks (use --duplex with headphones)."))
     try:
         await run_live(live)
     except Exception as e:

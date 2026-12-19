@@ -70,6 +70,8 @@ class ActionKind(str, Enum):
     KEY = "key"
     SCROLL = "scroll"
     MOVE = "move"
+    CLICK_ELEMENT = "click_element"   # press a named button/link from the accessibility tree
+    SET_TEXT = "set_text"             # fill a named field from the accessibility tree
     WAIT = "wait"
     ANNOTATE = "annotate"   # draw a hint for the user; never touches input
     ZOOM = "zoom"           # model asks for a close-up of a region next time
@@ -87,7 +89,8 @@ class ActionKind(str, Enum):
 # Kinds that drive the real mouse/keyboard and so must pass the safety gate.
 INPUT_KINDS = {ActionKind.CLICK, ActionKind.DOUBLE_CLICK, ActionKind.DRAG,
                ActionKind.LAUNCH, ActionKind.TYPE, ActionKind.KEY,
-               ActionKind.SCROLL, ActionKind.MOVE}
+               ActionKind.SCROLL, ActionKind.MOVE, ActionKind.CLICK_ELEMENT,
+               ActionKind.SET_TEXT}
 
 
 @dataclass

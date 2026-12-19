@@ -224,10 +224,99 @@ class OpenAIRealtime(LiveProvider):
         return []
 
 
+class GeminiInteractions(LiveProvider):
+    """Gemini Live Interactions API over WebSocket. Needed for gemini-live-duplex-1
+    (full duplex: it listens while it talks); also works with gemini-live-1."""
+    name = "gemini-live-interactions"
+    URL = "wss://generativelanguage.googleapis.com/v1beta/interactions/live"
+    full_duplex = False    # set per model in __init__
+
+    def __init__(self, model: str, api_key: Optional[str] = None, thinking: str = "low"):
+        self.model = model.removeprefix("models/")
+        self.api_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not self.api_key:
+            raise RuntimeError("gemini-live needs GEMINI_API_KEY (or GOOGLE_API_KEY)")
+        self.full_duplex = "duplex" in self.model
+        self.thinking = thinking
+        self._transcripts: Dict[str, List[str]] = {}
+        self._sources: Dict[str, str] = {}
+
+    def url(self) -> str:
+        return self.URL
+
+    def headers(self):
+        return {"x-goog-api-key": self.api_key}
+
+    def setup(self, system, tools):
+        return [{"event_type": "interaction.create", "model": self.model, "store": False,
+                 "system_instruction": system,
+                 "tools": [{"type": "function", **t} for t in tools],
+                 "generation_config": {
+                     "thinking_level": self.thinking,
+                     "audio_config": {"input_stream": f"audio/pcm;rate={self.in_rate}"}}}]
+
+    def audio(self, pcm16):
+        return {"event_type": "input.audio.append", "data": base64.b64encode(pcm16).decode()}
+
+    def frame(self, jpeg):
+        return {"event_type": "input.video.append", "mime_type": "image/jpeg",
+                "data": base64.b64encode(jpeg).decode()}
+
+    def tool_result(self, call_id, name, result):
+        return [{"event_type": "function_result", "call_id": call_id, "name": name,
+                 "is_error": result.startswith("error"), "result": {"result": result}}]
+
+    def parse(self, msg):
+        t = msg.get("event_type", "")
+        if t in ("interaction.created", "interaction.connected"):
+            return [LiveEvent("ready")]
+        if t == "output.audio.append" and msg.get("data"):
+            return [LiveEvent("audio", {"pcm": base64.b64decode(msg["data"])})]
+        if t == "output.interrupted":
+            return [LiveEvent("interrupted")]
+        if t == "output.transcript.start":
+            tid = msg.get("transcript_id", "")
+            self._transcripts[tid], self._sources[tid] = [], msg.get("source") or "model"
+            return []
+        if t == "output.transcript.delta":
+            if msg.get("transcription_type") != "interim" and msg.get("text"):
+                self._transcripts.setdefault(msg.get("transcript_id", ""), []).append(msg["text"])
+            return []
+        if t == "output.transcript.stop":
+            tid = msg.get("transcript_id", "")
+            text = "".join(self._transcripts.pop(tid, [])).strip()
+            src = self._sources.pop(tid, "model")
+            if not text:
+                return []
+            if src == "user":
+                return [LiveEvent("heard", {"text": text})]
+            return [LiveEvent("transcript", {"text": text}), LiveEvent("turn_done")]
+        if t == "function_call":
+            args = msg.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            return [LiveEvent("tool_call", {"id": msg.get("call_id", ""), "name": msg.get("name", ""),
+                                            "args": args})]
+        if t == "interaction.requires_reconnection":
+            return [LiveEvent("error", {"text": "the server asked to reconnect; restart Live mode"})]
+        if t in ("interaction.completed", "interaction.cancelled"):
+            return [LiveEvent("error", {"text": f"session ended ({t})"})]
+        if t == "error":
+            return [LiveEvent("error", {"text": json.dumps(msg.get("error", msg))[:300]})]
+        return []
+
+
 def make_provider(spec: str) -> LiveProvider:
     vendor, _, model = spec.partition(":")
     if vendor == "gemini-live":
-        return GeminiLive(model or "gemini-live-1")
+        model = model or "gemini-live-1"
+        # the duplex model only speaks the Live Interactions protocol
+        return GeminiInteractions(model) if "duplex" in model else GeminiLive(model)
+    if vendor == "gemini-interactions":
+        return GeminiInteractions(model or "gemini-live-1")
     if vendor == "openai-realtime":
         return OpenAIRealtime(model or "gpt-realtime")
     raise ValueError(f"unknown live provider {vendor!r}: use gemini-live:<model> or "
@@ -316,8 +405,12 @@ class LiveSession:
         return self.duplex or time.monotonic() >= self.model_speaking_until
 
     async def send_audio(self, pcm16: bytes) -> None:
-        if self.closed or not self.mic_open():
+        if self.closed:
             return
+        if not self.mic_open():
+            if not getattr(self.p, "full_duplex", False):
+                return
+            pcm16 = bytes(len(pcm16))   # duplex models need a continuous stream: send silence
         if self.p.in_rate != 16000:
             pcm16 = resample16(pcm16, 16000, self.p.in_rate)
         await self.t.send(self.p.audio(pcm16))
@@ -476,9 +569,10 @@ def resample16(pcm16: bytes, src: int, dst: int) -> bytes:
 class AudioPlayer:  # pragma: no cover - needs a sound card
     """Plays the model's voice; ``clear()`` cuts it off when you talk over it."""
 
-    def __init__(self, rate: int = 24000):
+    def __init__(self, rate: int = 24000, max_seconds: float = 0.0):
         import sounddevice as sd  # type: ignore
         self._buf = bytearray()
+        self.max_bytes = int(rate * 2 * max_seconds)
         self._stream = sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16",
                                           callback=self._cb, blocksize=int(rate * 0.02))
         self._stream.start()
@@ -491,6 +585,8 @@ class AudioPlayer:  # pragma: no cover - needs a sound card
 
     def play(self, pcm: bytes) -> None:
         self._buf.extend(pcm)
+        if self.max_bytes and len(self._buf) > self.max_bytes:     # keep playback shallow
+            del self._buf[: len(self._buf) - self.max_bytes]
 
     def clear(self) -> None:
         self._buf.clear()

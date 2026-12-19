@@ -46,6 +46,10 @@ def describe(kind: str, params: Dict[str, Any]) -> str:
         return f"{word}{extra} at ({p.get('x')}, {p.get('y')})"
     if kind == "drag":
         return f"Drag ({p.get('x')}, {p.get('y')}) → ({p.get('to_x')}, {p.get('to_y')})"
+    if kind == "click_element":
+        return f"Press '{_short(p.get('name', ''), 40)}'"
+    if kind == "set_text":
+        return f"Fill '{_short(p.get('name', ''), 30)}' with \"{_short(p.get('text', ''), 30)}\""
     if kind == "type":
         return f'Type "{_short(p.get("text", ""), 50)}"'
     if kind == "key":

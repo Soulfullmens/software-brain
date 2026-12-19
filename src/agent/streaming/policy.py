@@ -118,6 +118,8 @@ Kinds and params (x, y are pixel coordinates IN THE SCREENSHOT you were given):
   key          {key}            e.g. "enter", "tab", "esc", "ctrl+c", "alt+tab", "win"
   scroll       {amount, direction: "up"|"down"}
   launch       {name}           start an app by name, e.g. "chrome", "notepad", "vscode"
+  click_element {name, role?}  press a button/link listed under ELEMENTS (no coordinates)
+  set_text     {name, text}     fill a field listed under ELEMENTS
   wait         {seconds}        give the screen time to update
   annotate     {x, y, w, h, label}   draw a hint for the user; touches nothing
   zoom         {x, y, w, h}     see that region sharp next turn (small text, tiny targets)
@@ -404,6 +406,9 @@ class ModelStreamingPolicy(StreamingPolicy):
         mode = ctx.memo.get("mode") if ctx.memo else None
         if mode:
             lines.append(mode)
+        a11y = ctx.memo.get("a11y") if ctx.memo else None
+        if a11y:
+            lines.append(a11y)
         known = ctx.memo.get("knowledge") if ctx.memo else None
         if known:
             lines.append(known)
