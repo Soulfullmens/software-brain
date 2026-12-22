@@ -129,6 +129,7 @@ class Session:
         self.router = router
         self.handles = handles          # tier -> ModelHandle
         self.dry_run = dry_run
+        self.extra_handles: list = []    # e.g. a dedicated planner
 
     def build(self, tier: str, spec: str):
         old = self.handles.get(tier)
@@ -162,7 +163,7 @@ class Session:
 
     async def close(self) -> None:
         seen = set()
-        for h in self.handles.values():
+        for h in list(self.handles.values()) + self.extra_handles:
             if id(h) not in seen:
                 seen.add(id(h))
                 await h.close()
@@ -251,6 +252,11 @@ async def main() -> int:
                          "or openai-realtime:gpt-realtime (see src/agent/streaming/live.py)")
     ap.add_argument("--duplex", action="store_true",
                     help="Live mode with headphones: talk over the model (no echo muting)")
+    ap.add_argument("--think", choices=["auto", "off"], default="auto",
+                    help="auto: the strong model plans hard tasks first and good plans are "
+                         "reused (default); off: no planning")
+    ap.add_argument("--strong-effort", choices=["low", "medium", "high", "xhigh", "max"],
+                    default="high", help="how hard a claude-code strong model thinks (default high)")
     ap.add_argument("--background", action="store_true",
                     help="act inside apps without moving your mouse (Windows)")
     ap.add_argument("--private", metavar="APP",
@@ -325,10 +331,24 @@ async def main() -> int:
             session.handles["strong"] = session.handles["fast"]
             strong_policy = fast_policy
         else:
+            if strong_spec.startswith(("claude-code", "cc:")) and "@" not in strong_spec:
+                strong_spec += f"@{args.strong_effort}"     # the strong model thinks harder
             strong_policy, _ = session.build("strong", strong_spec)
         experience = Experience(args.memory or None)
+        thinker = None
+        if args.think == "auto":
+            from src.agent.streaming.thinking import PlaybookMemory, Thinker
+            planner = session.handles["strong"]
+            if planner is session.handles["fast"] and strong_spec.startswith(("claude-code", "cc:")) \
+                    and "@" not in strong_spec:
+                planner = make_model(f"{strong_spec}@{args.strong_effort}",
+                                     warm_spare=False, pool_size=1)
+                session.extra_handles.append(planner)
+            pb_dir = os.path.dirname(args.memory) if args.memory else None
+            thinker = Thinker(planner.complete, PlaybookMemory(
+                os.path.join(pb_dir, "playbooks.json") if pb_dir else None))
         router = TieredPolicy(fast_policy, strong_policy, experience=experience, mode=args.mode,
-                              token_budget=args.token_budget or None,
+                              token_budget=args.token_budget or None, thinker=thinker,
                               on_switch=lambda tier, why: print(f"  ⇄ using {tier} model ({why})"))
         session.router = router
         policy = router
