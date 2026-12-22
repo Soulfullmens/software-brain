@@ -239,6 +239,22 @@ steps come back as "needs the user".
 | `compat:<model>` | OpenRouter, Groq, vLLM, LM Studio… | `OPENAI_BASE_URL` | if the model can |
 | `cmd:<command>` | any command line tool | – | text only |
 
+Add `@low`, `@medium`, `@high`, `@xhigh` or `@max` to a `claude-code` spec to set how hard it thinks
+(`claude-code:opus@max`). The fast model runs at low effort for speed; the strong model runs at high
+unless you pass `--strong-effort`.
+
+### Think first, then act
+
+For anything that needs judgement ("i wanna watch a movie", "apply to five jobs"), the strong model looks
+at the screen and writes a plan: what you really want, what "done" looks like, the steps, and the traps
+(ads, sign-in walls, paywalls, steps that need your yes). The fast model starts acting right away and
+follows the plan as soon as it arrives, so you get Opus-level thinking at Haiku-level speed and cost.
+
+Plans that finish the task are saved as playbooks in `~/.software-brain/playbooks.json`. The next similar
+request ("watch a horror movie" after "watch an adventure movie") reuses the playbook with no strong-model
+call, so the agent gets better at your kinds of tasks over time. Plans that fail are dropped. Turn it off
+with `--think off`.
+
 ## Why it feels fast
 
 - **Overlap, not turns.** The screen is captured all the time, the model's reply is read while it streams,
@@ -316,6 +332,11 @@ stops the moment you touch the mouse. Start with dry run and watch the first run
 Claude Code plan and `chatgpt:` your ChatGPT plan (through the Codex CLI, locked down to answering only:
 no shell, apps, browser or plugins). Both count against your plan's limits. Check your provider's terms for
 automated use. Live mode is the one feature that always needs a key (Gemini or OpenAI).
+
+**Can it think like Opus without paying for Opus every step?** That's what Think first does: Opus plans,
+a small model clicks, and good plans are reused for free. Nobody outside Anthropic can change or copy
+Opus's weights, so the agent gets Opus's thinking by calling Opus, not by imitating it. The only weights
+it trains are its own small router network.
 
 ## Roadmap
 

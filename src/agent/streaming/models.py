@@ -35,6 +35,9 @@ from .policy import CompleteFn, ModelStreamingPolicy, StreamFn
 DEFAULT_TIMEOUT = 60.0
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
 class ModelAuthError(RuntimeError):
     """The model refused our credentials. Retrying will not help."""
 
@@ -488,7 +491,12 @@ def make_model(spec: str, transport: Any = None, **kw) -> ModelHandle:
     provider = provider.lower().strip()
     rest = rest.strip()
     if provider in ("claude-code", "claudecode", "cc"):
-        s = ClaudeCodeSession(model=rest or None, **kw)
+        rest, _, effort = rest.partition("@")       # claude-code:opus@high
+        if effort:
+            if effort not in EFFORTS:
+                raise ValueError(f"effort must be one of {', '.join(EFFORTS)}, got {effort!r}")
+            kw["effort"] = effort
+        s = ClaudeCodeSession(model=rest.strip() or None, **kw)
         return ModelHandle(spec, stream=s.stream, complete=s.complete, session=s)
     if provider in ("chatgpt", "codex"):
         from .chatgpt import chatgpt_complete

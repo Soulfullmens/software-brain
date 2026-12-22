@@ -406,6 +406,9 @@ class ModelStreamingPolicy(StreamingPolicy):
         mode = ctx.memo.get("mode") if ctx.memo else None
         if mode:
             lines.append(mode)
+        plan = ctx.memo.get("plan") if ctx.memo else None
+        if plan:
+            lines.append(plan)
         a11y = ctx.memo.get("a11y") if ctx.memo else None
         if a11y:
             lines.append(a11y)

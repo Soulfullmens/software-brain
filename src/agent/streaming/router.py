@@ -36,7 +36,8 @@ class TieredPolicy(StreamingPolicy):
                  fast_step_budget: int = 12, repeat_limit: int = 2,
                  replay_skills: bool = True, on_switch=None,
                  token_budget: Optional[int] = None,
-                 match_tolerance: float = 10.0, max_verify_waits: int = 8):
+                 match_tolerance: float = 10.0, max_verify_waits: int = 8,
+                 thinker: Any = None, plan_grace: float = 1.5):
         self.fast = fast
         self.strong = strong or fast
         self.experience = experience or Experience()
@@ -47,6 +48,9 @@ class TieredPolicy(StreamingPolicy):
         self.on_switch = on_switch
         self.match_tolerance = match_tolerance      # mean |diff| of screen fingerprints
         self.max_verify_waits = max_verify_waits
+        self.thinker = thinker                      # thinking.Thinker: strong model plans first
+        self.plan_grace = plan_grace                # wait this long for a plan, then act anyway
+        self._plan_task = None
         # Estimated input tokens allowed per task (None = unlimited).
         self.token_budget = token_budget
         self.reset_state()
@@ -92,6 +96,11 @@ class TieredPolicy(StreamingPolicy):
         self._replayed_all = False
         self.handoffs = getattr(self, "handoffs", 0)
         self._hint: Optional[str] = None
+        self._plan: Optional[str] = None
+        task = getattr(self, "_plan_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._plan_task = None
         self.skill_replays = getattr(self, "skill_replays", 0)
         self._task_tokens_start = self._tokens_used() if hasattr(self, "fast") else 0
 
@@ -228,6 +237,8 @@ class TieredPolicy(StreamingPolicy):
                 pass
             else:
                 self._choose(ctx.instruction)
+            if self._replaying is None:
+                await self._think(ctx)
         if self._replaying is not None:
             acts = self._replay_next(ctx)
             if acts is not None:
@@ -251,6 +262,7 @@ class TieredPolicy(StreamingPolicy):
             self._switch("strong", why)
         if self._hint:
             ctx.memo["hint"] = self._hint
+        self._take_plan(ctx)
         policy = self.strong if self._tier == "strong" else self.fast
         if hasattr(policy, "stream_step"):
             async for a in policy.stream_step(ctx):
@@ -262,9 +274,41 @@ class TieredPolicy(StreamingPolicy):
     async def step(self, ctx: PolicyContext) -> List[Action]:
         return [a async for a in self.stream_step(ctx)]
 
+    async def _think(self, ctx: PolicyContext) -> None:
+        """Strong model plans the task (or a saved playbook is reused).
+
+        Planning runs in the background: the agent waits at most ``plan_grace``
+        seconds, then starts acting; the plan joins the prompt when it's ready."""
+        ctx.memo.pop("plan", None)
+        if self.thinker is None or ctx.history:
+            return
+        import asyncio
+        frame = ctx.frame
+        self._plan_task = asyncio.ensure_future(self.thinker.plan_for(
+            ctx.instruction, frame.image if frame else None, self._tier))
+        await asyncio.wait({self._plan_task}, timeout=self.plan_grace)
+        if not self._plan_task.done() and self.on_switch:
+            self.on_switch(self._tier, "thinking: the strong model is planning, starting now")
+        self._take_plan(ctx)
+
+    def _take_plan(self, ctx: PolicyContext) -> None:
+        task = self._plan_task
+        if task is None or not task.done():
+            return
+        self._plan_task = None
+        got = None if task.cancelled() or task.exception() else task.result()
+        if got:
+            from .thinking import plan_note
+            self._plan = got["plan"]
+            ctx.memo["plan"] = plan_note(got)
+            if self.on_switch:
+                self.on_switch(self._tier, f"plan ready ({got['source']})")
+
     # ── learning ──
     def task_finished(self, instruction: str, history: Sequence[ActionResult],
                       success: bool) -> None:
+        if self.thinker is not None and self._plan:
+            self.thinker.finished(instruction, self._plan, success)
         if self._replayed_all:
             if success and not any(r.status in (ResultStatus.FAILED, ResultStatus.BLOCKED)
                                    for r in history):
